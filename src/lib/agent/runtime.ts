@@ -76,7 +76,7 @@ import { skillRegistry } from "@/lib/agent/skill-registry";
 import { toolRegistry } from "@/lib/agent/tool-registry";
 import { sanitizeModelText } from "@/lib/agent/tool-call-parser";
 import { recordAuditEvent } from "@/lib/agent/audit-log";
-import type { AgentSource } from "@/lib/agent/sources";
+import { aggregateSources, type AgentSource } from "@/lib/agent/sources";
 import type { AgentEvent, ToolMetadata } from "@/lib/agent/types";
 import { resolveAgentRuntimeMode } from "@/lib/agent/runtime-mode";
 import {
@@ -322,7 +322,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
       payload: { ...runMetrics.finish(status) },
     });
   };
-  const selectedFileIds = input.capabilities.selectedFileIds;
+  const skipProjectMaterials = input.capabilities.isQuickTask && input.capabilities.materialScope === "none";
+  const selectedFileIds = skipProjectMaterials ? [] : input.capabilities.selectedFileIds;
   const mode = input.capabilities.mode;
   const manualSkillId = input.capabilities.manualSkillId;
   const skillOff = input.capabilities.skillOff;
@@ -417,7 +418,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
 
   let retrievedContext = "";
   let contextNotice: string | null = null;
-  let legacySources: AgentSource[] = [];
+  let retrievalSources: AgentSource[] = [];
+  let imageSources: AgentSource[] = [];
   let projectRetrievalAttempted = false;
   let quickTaskMaterialContext = "";
   let quickTaskMaterialSources: AgentSource[] = [];
@@ -443,6 +445,9 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
       snippet: source.snippet,
       metadata: {
         mode: "quick-task-prefetch",
+        coverage: source.coverage,
+        excerptFileCount: prefetch.excerptFileCount,
+        unreadFileCount: prefetch.unreadFileCount,
         selectedOnly: prefetch.selectedOnly,
         readableFileCount: prefetch.readableFileCount,
         totalCandidateFileCount: prefetch.totalCandidateFileCount,
@@ -459,12 +464,15 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   // 任务 05.3—05.5：项目图片按引用直接进入本次请求——选中必达，未选时
   // 按文件名/描述匹配少量候选，整库快捷任务显式覆盖说明；不调用任何
   // 独立图像解析。图片 Buffer 只在请求内存在，持久化归 08。
-  if (project) {
+  if (project && !skipProjectMaterials) {
     try {
+      const uploads = effectiveAttachments.filter(item => item.mimeType.startsWith("image/"));
       const projectMedia = await resolveProjectMediaContext({
         userId,
         projectId: project.id,
         selectedFiles,
+        maxCount: Math.max(0, MAX_MEDIA_IMAGES - uploads.length),
+        maxBytes: Math.max(0, MAX_MEDIA_BYTES - uploads.reduce((sum, item) => sum + item.size, 0)),
         prompt: message,
         // isolatedTurn 不触发按名匹配的项目图片：Research 阶段的视觉输入只来自
         // 显式传入的附件（visual evidence），通用匹配只会把无关图片字节带进终审。
@@ -476,6 +484,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         wholeCorpus:
           !input.isolatedTurn && projectMaterialQuickTask && materialScope === "project-corpus",
       });
+      imageSources = projectMedia.sources;
       if (projectMedia.attachments.length > 0) {
         effectiveAttachments = [...effectiveAttachments, ...projectMedia.attachments];
       }
@@ -487,7 +496,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     }
   }
 
-  if (project && !agentOrchestratorEnabled && !projectMaterialQuickTask && !input.isolatedTurn) {
+  if (project && !isQuickTask && !input.isolatedTurn) {
 
     if (shouldUseProjectContext(effectivePrompt, uniqueFileIds, isQuickTask)) {
       projectRetrievalAttempted = true;
@@ -508,8 +517,11 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         },
       });
       retrievedContext = retrieval.context;
-      contextNotice = retrieval.notice;
-      legacySources = retrieval.sources.map((source) => ({
+      contextNotice = [
+        retrieval.notice,
+        retrieval.truncated ? "资料有节选或省略，不能声称已逐页读完。" : null,
+      ].filter(Boolean).join(" ") || null;
+      retrievalSources = retrieval.sources.map((source) => ({
         type: "project_file" as const,
         title: source.title,
         fileId: source.fileAssetId,
@@ -584,7 +596,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     webSearchActive: manualWebSearchActive,
     manualSkillId: manualSkillId || null,
     skillOff: skillOff || false,
-    skillDisabled: projectMaterialQuickTask
+    skillDisabled: isQuickTask
       ? true
       : conversation.skillDisabled || false,
     isQuickTask: isQuickTask || false,
@@ -677,7 +689,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   // 且项目工具 schema/前奏检索只会污染阶段输出并烧预算——工具面置空。
   const activeTools = input.isolatedTurn
     ? []
-    : projectMaterialQuickTask
+    : isQuickTask
     ? buildAllowedTools({
         projectId: undefined,
         webSearchActive,
@@ -698,7 +710,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     systemPrompt += "\n\n【资料成果】用户明确请求从项目资料生成手册、模拟卷或长报告时，调用 artifact.compose。保留题量、答案解析、版式、指定章节和预算等要求；明确要求 LaTeX 时选择 latex-pdf。工具已返回下载链接后直接交付，不再重复调用文件工具。";
   }
   if (activeTools.some((tool) => tool.toolId === "document.walk")) {
-    systemPrompt += "\n\n【文档读取】查询定位用 document.search；要求读全时先列清文件，再用 document.toc、document.walk 和 document.read 按页或对象继续。枚举和检索命中不能代替正文阅读。只有具体页缺失必要图形、文本或公式时才调用 document.visual，并为每次调用指定页或对象。";
+    systemPrompt += "\n\n【文档读取】查询定位用 document.search；要求读全时先在内部核对文件范围，再用 document.toc、document.walk 和 document.read 按页或对象继续。枚举和检索命中不能代替正文阅读。只有具体页缺失必要图形、文本或公式时才调用 document.visual，并为每次调用指定页或对象。";
   }
   if (activeTools.some((tool) => tool.toolId === "artifact.publish")) {
     systemPrompt += "\n\n【文件交付】用户要求生成、保存、导出或下载具体文件时，使用适合任务的成果物工具。已有完整 Markdown 正文时调用 artifact.publish；若用户要求根据项目资料生成长文档，优先用可用的 artifact.compose。不要先把完整文档重复发到聊天。按用户指定的格式交付；要文档文件但未指定格式时用 docx。Excel 每个有数据的表加标题及表头；PowerPoint 每主题一个二级标题，写要点而非长段。文件名不带扩展名。涉及上传资料时保留来源（文件名及可用页码），按用户要求决定正文是否显示。资料无法读取或覆盖不全时如实指出。成功后简述交付内容，系统会显示下载按钮；最终没有可下载文件时必须说明。";
@@ -732,7 +744,9 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   }
 
   let publicPlan: ReturnType<typeof buildInitialAgentPlan> = null;
+  const discoveredSources: AgentSource[] = [];
   const emitAgentEvent = (event: AgentEvent) => {
+    if (event.type === "tool_source_discovered") discoveredSources.push(event.source);
     emitRuntimeEvent(event);
     if (event.type === "plan_updated") publicPlan = event.plan;
     runMetrics.observeAgentEvent(event);
@@ -916,20 +930,12 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     arguments: Record<string, unknown>;
   }> = [...(input.durable?.completedToolCalls ?? [])];
   const preludePendingExecutionIds: string[] = [];
-  let orchestratorSources: AgentSource[] = [
-    ...quickTaskMaterialSources,
-  ];
-  if (agentOrchestratorEnabled && projectMaterialQuickTask) {
-    if (quickTaskMaterialSources.length > 0) {
-      emitAgentEvent({
-        type: "sources_updated",
-        sources: quickTaskMaterialSources,
-      });
-    }
-    explainRetrieval(quickTaskMaterialSources.length);
-  }
-  if (projectRetrievalAttempted) explainRetrieval(legacySources.length);
-  if (agentOrchestratorEnabled && !projectMaterialQuickTask && !input.isolatedTurn) {
+  const initialSources = aggregateSources([
+    ...retrievalSources, ...quickTaskMaterialSources, ...imageSources,
+  ], Infinity);
+  if (initialSources.length) emitAgentEvent({ type: "sources_updated", sources: initialSources });
+  if (projectMaterialQuickTask || projectRetrievalAttempted) explainRetrieval(initialSources.length);
+  if (agentOrchestratorEnabled && !isQuickTask && !input.isolatedTurn) {
     // A resumed v2 turn already contains the approved tool call and its durable
     // output. Re-running the deterministic prelude here could repeat a side
     // effect before the provider even sees that output.
@@ -943,7 +949,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
           projectId: project?.id,
           selectedFileIds: uniqueFileIds,
           webAccessRecommended: webSearchActive,
-        });
+        }).filter((call) => !retrievedContext ||
+          (call.name !== "project_files.read" && call.name !== "project_rag.search"));
 
     if (plannedCalls.length > 0) {
       const toolRun = await executePlannedToolCalls({
@@ -999,24 +1006,11 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             arguments: item.call.input,
           }))
       );
-      orchestratorSources = [...orchestratorSources, ...toolRun.sources];
-      if (orchestratorSources.length > 0) {
-        emitAgentEvent({
-          type: "sources_updated",
-          sources: orchestratorSources,
-        });
-        explainRetrieval(
-          orchestratorSources.length,
-          orchestratorSources.some((source) => source.type === "project_file")
-            ? "项目资料"
-            : "联网资料"
-        );
-      }
-      if (plannedCalls.some((call) => call.name === "project_rag.search")) {
-        explainRetrieval(
-          orchestratorSources.length,
-          "项目资料"
-        );
+      // Persisted tool results can be replayed without a new discovery event.
+      discoveredSources.push(...toolRun.sources);
+      if (toolRun.sources.length || plannedCalls.some((call) => call.name === "project_rag.search")) {
+        explainRetrieval(toolRun.sources.length,
+          toolRun.sources.some((source) => source.type === "project_file") ? "项目资料" : "联网资料");
       }
       if (toolRun.stopReason && process.env.AGENT_DEBUG_EVENTS === "1") {
         emitAgentEvent({
@@ -1037,11 +1031,12 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   const userPromptWithTools = toolContext
     ? `${toolContext}\n\n# 用户问题\n\n${effectivePrompt}`
     : effectivePrompt;
+  const promptWithNotice = contextNotice
+    ? `${userPromptWithTools}\n\n[系统提示：${contextNotice}]`
+    : userPromptWithTools;
   const contextualUserMessage = retrievedContext
-    ? `# 项目资料\n\n${retrievedContext}\n\n# 用户问题\n\n${effectivePrompt}`
-    : contextNotice
-      ? `${userPromptWithTools}\n\n[系统提示：${contextNotice}]`
-      : userPromptWithTools;
+    ? `# 项目资料\n\n${retrievedContext}\n\n# 用户问题\n\n${promptWithNotice}`
+    : promptWithNotice;
 
   const currentTurnMessages: DeepSeekMessage[] = input.durable
     ?.continuationMessages?.length
@@ -1058,24 +1053,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   const experimentalBaseMessages: DeepSeekMessage[] = [
     { role: "system", content: systemPrompt },
     ...history.map((m) => ({ role: m.role, content: m.content })),
-    ...(input.durable?.continuationMessages?.length
-      ? [
-          {
-            role: "user",
-            content: contextNotice
-              ? `${userPromptWithTools}\n\n[系统提示：${contextNotice}]`
-              : userPromptWithTools,
-          } as DeepSeekMessage,
-          ...input.durable.continuationMessages,
-        ]
-      : [
-          {
-            role: "user",
-            content: contextNotice
-              ? `${userPromptWithTools}\n\n[系统提示：${contextNotice}]`
-              : userPromptWithTools,
-          } as DeepSeekMessage,
-        ]),
+    { role: "user", content: promptWithNotice },
   ];
   type StringMessage = { role: string; content: string };
   const stringMessages =
@@ -1389,8 +1367,10 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         });
       }
 
-      const messageSources =
-        orchestratorSources.length > 0 ? orchestratorSources : legacySources;
+      const messageSources = aggregateSources([...initialSources, ...discoveredSources], Infinity);
+      if (messageSources.length > initialSources.length) {
+        emitAgentEvent({ type: "sources_updated", sources: messageSources });
+      }
       const persistAndComplete = (events: ReadableStream<ProviderStreamEvent>) =>
         accumulateAndSaveEvents(
           observeProviderEvents(events, runMetrics),

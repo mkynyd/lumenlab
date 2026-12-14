@@ -74,6 +74,23 @@ describe("tool registry", () => {
     expect(schema.required).toEqual(["query"]);
   });
 
+  it.each(["project_rag.search", "project_files.read", "project_files.list"])(
+    "rejects %s outside the current project", async (id) => {
+      const ctx = { userId: "u", conversationId: "c" };
+      for (const projectId of [undefined, "current"]) {
+        const result = await executeTool(id, { ...ctx, projectId }, { projectId: "other", query: "卷积" });
+        expect(result).toMatchObject({ ok: false, errorMessage: "只能读取当前项目的资料" });
+      }
+    }
+  );
+
+  it("restricts file reads to the selection", async () => {
+    const result = await executeTool("project_files.read", {
+      userId: "u", conversationId: "c", projectId: "p", selectedFileIds: ["a"],
+    }, { fileId: "b" });
+    expect(result).toMatchObject({ ok: false, errorMessage: "只能读取选中的资料" });
+  });
+
   it("does not register retired learning tools", () => {
     expect(toolRegistry.list().some(tool => tool.toolId.startsWith("learning."))).toBe(false);
   });

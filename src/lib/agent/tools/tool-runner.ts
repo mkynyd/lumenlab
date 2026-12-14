@@ -153,7 +153,7 @@ export function createToolRunner(dependencies: ToolRunnerDependencies): ToolRunn
             }
           : {}),
       });
-      const resumed = resumePersistedToolExecution(execution, emit);
+      const resumed = resumePersistedToolExecution(execution, tool.toolId, emit, request.context.signal);
       if (resumed) return resumed;
       await audit(dependencies, request, execution.id, "tool_proposed", "info", {
         riskLevel: tool.riskLevel,
@@ -305,16 +305,7 @@ export function createToolRunner(dependencies: ToolRunnerDependencies): ToolRunn
 
       const summary = executed.result ?? {};
       await dependencies.persistence.markSucceeded(execution.id, summary);
-      const discoveredSources = extractSourcesFromToolResult(tool.toolId, summary);
-      discoveredSources.forEach((source, index) => {
-        emit({
-          type: "tool_source_discovered",
-          executionId: execution.id,
-          source,
-          index,
-          total: discoveredSources.length,
-        });
-      });
+      emitToolSources(tool.toolId, execution.id, summary, emit, request.context.signal);
       await audit(dependencies, request, execution.id, "tool_completed", "info", {
         resultSummary: summary,
       });
@@ -324,15 +315,32 @@ export function createToolRunner(dependencies: ToolRunnerDependencies): ToolRunn
   };
 }
 
+function emitToolSources(
+  toolId: string,
+  executionId: string,
+  summary: Record<string, unknown>,
+  emit: (event: AgentEvent) => void,
+  signal?: AbortSignal
+) {
+  if (signal?.aborted) return;
+  const sources = extractSourcesFromToolResult(toolId, summary);
+  sources.forEach((source, index) => {
+    emit({ type: "tool_source_discovered", executionId, source, index, total: sources.length });
+  });
+}
+
 function resumePersistedToolExecution(
   execution: Awaited<
     ReturnType<ToolExecutionPersistence["propose"]>
   >,
-  emit: (event: AgentEvent) => void
+  toolId: string,
+  emit: (event: AgentEvent) => void,
+  signal?: AbortSignal
 ): ToolRunResult | null {
   if (!execution.status || execution.status === "proposed") return null;
   if (execution.status === "succeeded") {
     const summary = execution.resultSummary ?? {};
+    emitToolSources(toolId, execution.id, summary, emit, signal);
     emit({
       type: "tool_completed",
       executionId: execution.id,

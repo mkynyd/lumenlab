@@ -266,5 +266,5 @@ export async function runKnowledgeOperation(input: {
     }
   }
 
-  return result as unknown as Record<string, unknown>;
+  return { fileAssetId, filename: resolved?.originalName, ...result };
 }

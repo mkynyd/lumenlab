@@ -7,6 +7,7 @@
  * 原始顺序；字节读取与数量/字节预算由共享 loader 统一执行，项目图片与
  * 消息附件（任务 08）共用同一条输入组装路径。
  */
+import type { AgentSource } from "@/lib/agent/sources";
 import { prisma } from "@/lib/db";
 import type { ServerFileAttachment } from "@/lib/chat/router";
 import {
@@ -33,6 +34,7 @@ export interface ProjectImageAsset {
 }
 
 export interface ProjectMediaContext {
+  sources: AgentSource[];
   attachments: ServerFileAttachment[];
   /** 进入提示词的覆盖范围说明（哪些图片被携带/哪些被截断）。 */
   coverageNote: string | null;
@@ -55,12 +57,20 @@ function promptMentionsAsset(prompt: string, assetName: string): boolean {
 
 /** 按顺序加载图片资产，尊重字节预算；返回附件与未加载清单。 */
 async function loadWithinBudget(
-  assets: ProjectImageAsset[]
-): Promise<{ attachments: ServerFileAttachment[]; missed: string[] }> {
+  assets: ProjectImageAsset[],
+  budget: { maxCount?: number; maxBytes?: number }
+) {
   // 数量上限由调用方在挑选候选时应用，这里只负责字节预算与读取失败。
-  return loadMediaRefsWithinBudget(assets.map(toProjectMediaRef), {
-    maxCount: assets.length,
+  const { attachments, loadedIds, missed } = await loadMediaRefsWithinBudget(assets.map(toProjectMediaRef), {
+    maxCount: Math.min(assets.length, budget.maxCount ?? MAX_MEDIA_IMAGES),
+    maxBytes: budget.maxBytes,
   });
+  const sources: AgentSource[] = attachments.map((attachment, i) => ({
+    type: "project_file",
+    fileId: loadedIds[i],
+    title: attachment.name,
+  }));
+  return { attachments, sources, missed };
 }
 
 function toProjectMediaRef(asset: ProjectImageAsset): MediaRef {
@@ -91,7 +101,7 @@ function buildCoverageNote(options: {
   }
   if (missed.length > 0) {
     parts.push(
-      `以下 ${missed.length} 张图片因数量/大小预算未随本次请求携带：${missed
+      `以下 ${missed.length} 张图片因未匹配、预算限制或读取失败未随本次请求携带：${missed
         .slice(0, 8)
         .join("、")}${missed.length > 8 ? "等" : ""}。请缩小选中范围或分批提问。`
     );
@@ -112,16 +122,13 @@ export async function resolveProjectMediaContext(input: {
   prompt: string;
   includeProjectImages: boolean;
   wholeCorpus: boolean;
+  maxCount?: number;
+  maxBytes?: number;
 }): Promise<ProjectMediaContext> {
-  const selectedImages = input.selectedFiles
-    .filter((file) => file.mimeType.startsWith("image/"))
-    .slice(0, MAX_SELECTED_PROJECT_IMAGES);
-
-  const missedByCap =
-    input.selectedFiles.filter((file) => file.mimeType.startsWith("image/"))
-      .length - selectedImages.length;
-
-  if (selectedImages.length > 0) {
+  if (input.selectedFiles.length > 0) {
+    const images = input.selectedFiles.filter(file => file.mimeType.startsWith("image/"));
+    if (!images.length) return { attachments: [], sources: [], coverageNote: null };
+    const selectedImages = images.slice(0, MAX_SELECTED_PROJECT_IMAGES);
     const assets = await prisma.fileAsset.findMany({
       where: {
         id: { in: selectedImages.map((file) => file.id) },
@@ -136,15 +143,18 @@ export async function resolveProjectMediaContext(input: {
         storageProvider: true,
         storagePath: true,
       },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
-    const { attachments, missed } = await loadWithinBudget(assets);
+    const byId = new Map(assets.map(asset => [asset.id, asset]));
+    const ordered = selectedImages.flatMap(file => byId.get(file.id) ?? []);
+    const { attachments, sources, missed } = await loadWithinBudget(ordered, input);
     const missedNames = [
       ...missed,
-      ...Array.from({ length: Math.max(0, missedByCap) }, () => "（更多选中图片）"),
+      ...selectedImages.filter(file => !byId.has(file.id)).map(file => file.originalName),
+      ...images.slice(MAX_SELECTED_PROJECT_IMAGES).map(file => file.originalName),
     ];
     return {
       attachments,
+      sources,
       coverageNote: buildCoverageNote({
         included: attachments.length,
         missed: missedNames,
@@ -154,7 +164,7 @@ export async function resolveProjectMediaContext(input: {
   }
 
   if (!input.includeProjectImages && !input.wholeCorpus) {
-    return { attachments: [], coverageNote: null };
+    return { attachments: [], sources: [], coverageNote: null };
   }
 
   const projectImages = await prisma.fileAsset.findMany({
@@ -174,7 +184,7 @@ export async function resolveProjectMediaContext(input: {
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   if (projectImages.length === 0) {
-    return { attachments: [], coverageNote: null };
+    return { attachments: [], sources: [], coverageNote: null };
   }
 
   let candidates = projectImages;
@@ -188,17 +198,15 @@ export async function resolveProjectMediaContext(input: {
     candidates = projectImages.slice(0, MAX_AUTO_PROJECT_IMAGES);
   }
 
-  const { attachments, missed } = await loadWithinBudget(candidates);
-  const skippedCount = projectImages.length - candidates.length;
+  const { attachments, sources, missed } = await loadWithinBudget(candidates, input);
+  const candidateIds = new Set(candidates.map(asset => asset.id));
   const missedNames = [
     ...missed,
-    ...Array.from(
-      { length: Math.max(0, skippedCount - missed.length) },
-      () => "（其余未匹配项目图片）"
-    ),
+    ...projectImages.filter(asset => !candidateIds.has(asset.id)).map(asset => asset.originalName),
   ];
   return {
     attachments,
+    sources,
     coverageNote: buildCoverageNote({
       included: attachments.length,
       missed: missedNames,

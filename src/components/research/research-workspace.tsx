@@ -558,7 +558,7 @@ export function ResearchWorkspaceView({ workspaceId }: { workspaceId: string }) 
                   </div>
 
                   {activityOpen ? (
-                    <ResearchActivityPanel stageLabel={stageLabel} events={visiblePublicEvents} sources={sources} onClose={closeActivity} />
+                    <ResearchActivityPanel stageLabel={stageLabel} events={visiblePublicEvents} sources={sourceLinks} onClose={closeActivity} />
                   ) : null}
                 </>
               ) : null}
@@ -599,6 +599,7 @@ export function ResearchWorkspaceView({ workspaceId }: { workspaceId: string }) 
                   {readerOpen && !assetsQuery.isPending ? (
                     <ResearchReportReader
                       reportSnapshot={run.reportSnapshot as never}
+                      sources={sourceLinks}
                       evidence={run.evidence as never}
                       claims={run.claims as never}
                       onClose={() => setReaderOpen(false)}

@@ -47,6 +47,7 @@ export const FULL_DOCUMENT_CHAR_LIMIT = 8000;
 
 const DEFAULT_RETRIEVAL_LIMIT = 10;
 const AGENTIC_FILE_SCOPE_LIMIT = 12;
+const READABLE_STATUSES = ["parsed", "partial", "parsed_partial"];
 
 // ============================================================
 // Types
@@ -133,10 +134,10 @@ export interface RetrievedProjectContext {
 }
 
 interface ContextSection {
-  key: string;
   fileAssetId: string;
-  markdown: string;
-  kind: "chunk" | "full";
+  title: string;
+  heading: string;
+  body: string;
 }
 
 interface ContextFile {
@@ -253,6 +254,9 @@ function hasAnyPattern(query: string, patterns: RegExp[]) {
 }
 
 const PROJECT_CONTEXT_PATTERNS = [
+  /(老师|课堂|课上|课程).*(讲|教|提到|例题|重点|要求)/,
+  /(?:怎么|如何)(?:算|计算|推导|证明|求解|解题)/,
+  /(?:课件|笔记|资料|文档).*(?:哪里|在哪|提到|讲过|出现|涉及|是什么)|(?:查找|搜索|查一下|定位).*(?:课件|笔记|资料|文档)/,
   /根据.*(资料|文件|文档|课件|笔记|项目|报告|材料)/,
   /(项目资料|上传的?文件|选中.*文件|这些资料|课程资料|实验报告|资料库)/,
   /(文件|文档|课件|笔记|资料|材料|报告).*(说明|回答|查找|定位|总结|比较|分析)/,
@@ -270,9 +274,11 @@ const CROSS_DOCUMENT_PATTERNS = [
 ];
 
 const CORPUS_WIDE_PATTERNS = [
+  /(?:期末|期中).*(?:复习|备考|冲刺)|(?:复习|备考|冲刺).*(?:期末|期中)/,
+  /(?:整理|总结|梳理|复习|概括).*学期|学期.*(?:整理|总结|梳理|复习|概括|知识点|考点)/,
   /(提取|梳理|整理).*(知识点|核心知识点)/,
   /(生成|整理).*(考点索引|速记版|考前速记|逻辑图|思维导图)/,
-  /(全部|所有|整门|全课程|全项目).*(课件|资料|文件|文档|知识点|考点)/,
+  /(全部|所有|整门|全课程|全项目|整学期|整个学期).*(课件|资料|文件|文档|笔记|知识点|考点)/,
   /(按章节|章节和依赖关系|依赖关系).*(组织|梳理|整理)/,
 ];
 
@@ -459,7 +465,7 @@ export async function searchSimilarChunks(
   const { userId, projectId, queryEmbedding, fileAssetIds, limit = 10 } = params;
 
   // MVP: no embedding → return empty
-  if (!queryEmbedding || queryEmbedding.length !== EMBEDDING_DIM) {
+  if (fileAssetIds?.length === 0 || !queryEmbedding || queryEmbedding.length !== EMBEDDING_DIM) {
     return [];
   }
 
@@ -489,28 +495,75 @@ export async function searchSimilarChunks(
   return rows || [];
 }
 
-const CORPUS_SAMPLE_BUDGET_CHARS = 30_000;
-const CORPUS_MIN_SNIPPET_CHARS = 600;
+const SECTION_SEPARATOR = "\n\n---\n\n";
 const CORPUS_MAX_SNIPPET_CHARS = 3_000;
 
-/**
- * 全项目任务的文件采样:头/中/尾三段,保证长文档后半部分内容也能进入上下文。
- */
-function sampleFileContent(content: string, maxChars: number): string {
-  const compact = content.replace(/\s+/g, " ").trim();
-  if (compact.length <= maxChars) return compact;
-  const head = Math.floor(maxChars * 0.5);
-  const mid = Math.floor(maxChars * 0.3);
-  const tail = maxChars - head - mid;
-  const midStart = Math.max(head, Math.floor((compact.length - mid) / 2));
-  const tailStart = Math.max(midStart + mid, compact.length - tail);
+// 采样标记也计入预算，避免从 UTF-16 代理对中间开始或结束。
+function sampleFileContent(compact: string, budget: number): string {
+  if (compact.length <= budget || budget < 32) return safeTextPrefix(compact, budget);
+  const gap = "\n…\n";
+  const available = budget - 2 * gap.length;
+  const head = Math.floor(available * 0.5);
+  const mid = Math.floor(available * 0.3);
+  const tail = available - head - mid;
+  const slice = (start: number, length: number) =>
+    safeTextPrefix(compact, start + length).slice(start).replace(/^[\uDC00-\uDFFF]/, "");
   return [
-    compact.slice(0, head),
-    "…（中段省略）…",
-    compact.slice(midStart, midStart + mid),
-    "…（后段）…",
-    compact.slice(tailStart),
-  ].join("\n");
+    safeTextPrefix(compact, head),
+    slice(Math.floor((compact.length - mid) / 2), mid),
+    slice(compact.length - tail, tail),
+  ].join(gap);
+}
+
+/** 先装入相关段，再从剩余空间均分正文。来源只绑定实际交付的正文。 */
+function packContext(sections: ContextSection[], sampleFiles: ContextFile[], maxChars: number) {
+  const sources = new Map<string, RetrievedProjectContext["sources"][number]>();
+  let context = "";
+  let truncated = false;
+  const append = ({ fileAssetId, title, heading, body }: ContextSection) => {
+    const prefix = (context ? SECTION_SEPARATOR : "") + heading;
+    const remaining = maxChars - context.length - prefix.length;
+    const visible = safeTextPrefix(body, remaining);
+    if (visible.length < body.length) truncated = true;
+    if (!visible.trim()) return;
+    context += prefix + visible;
+    if (!sources.has(fileAssetId)) {
+      sources.set(fileAssetId, { fileAssetId, title, snippet: safeTextPrefix(visible, 240) });
+    }
+  };
+
+  for (const section of sections) append(section);
+
+  // 文件名与 ID 固定顺序，预算不足时等距选择，避免只留下最早上传的内容。
+  const samples = sampleFiles
+    .filter(file => !sources.has(file.id))
+    .sort((a, b) => a.originalName.localeCompare(b.originalName) || a.id.localeCompare(b.id))
+    .map(file => ({
+      file,
+      heading: `## 来源：${file.originalName}\n\n> 仅供概览（节选采样）。${parserNotice(file)}\n\n`,
+    }));
+  const remaining = maxChars - context.length + (context ? 0 : SECTION_SEPARATOR.length);
+  const minBody = 32;
+  const costs = samples.map(s => s.heading.length + SECTION_SEPARATOR.length + minBody);
+  const total = costs.reduce((sum, cost) => sum + cost, 0);
+  const largest = costs.reduce((max, cost) => Math.max(max, cost), 1);
+  const count = total <= remaining
+    ? samples.length
+    : Math.min(samples.length, Math.max(1, Math.floor(remaining / largest)));
+  if (count < samples.length) truncated = true;
+  const selected = Array.from({ length: count }, (_, i) =>
+    samples[Math.floor((i + 0.5) * samples.length / count)]
+  );
+  let budget = selected.reduce((sum, s) => sum - s.heading.length - SECTION_SEPARATOR.length, remaining);
+  for (const [i, { file, heading }] of selected.entries()) {
+    const share = Math.min(CORPUS_MAX_SNIPPET_CHARS, Math.floor(budget / (count - i)));
+    const content = getEffectiveFileContent(file).replace(/\s+/g, " ").trim();
+    const body = sampleFileContent(content, share);
+    if (body.length < content.length) truncated = true;
+    append({ fileAssetId: file.id, title: file.originalName, heading, body });
+    budget -= body.length;
+  }
+  return { context, truncated, sources: [...sources.values()], usedFileIds: [...sources.keys()] };
 }
 
 /**
@@ -541,13 +594,13 @@ function extractKeywords(query: string): string[] {
   const terms = new Set<string>();
 
   for (const run of runs) {
-    if (run.length <= 8) {
-      terms.add(run);
-    } else {
-      terms.add(run.slice(0, 8));
-      if (/^\p{Script=Han}+$/u.test(run)) {
-        for (let i = 0; i < run.length - 1 && terms.size < 20; i += 2) {
-          terms.add(run.slice(i, i + 2));
+    terms.add(run.slice(0, 8));
+    // 连续中文问句也要召回其中术语，例如“卷积怎么算”。
+    for (const [han] of run.matchAll(/\p{Script=Han}{2,}/gu)) {
+      for (let i = 0; i < han.length - 1 && terms.size < 20; i++) {
+        const pair = han.slice(i, i + 2);
+        if (!/^(怎么|如何|老师|根据|课件|资料|项目|文件|整理|全部|所有|什么|讲的)$/.test(pair)) {
+          terms.add(pair);
         }
       }
     }
@@ -623,7 +676,7 @@ export async function selectFilesWithDeepSeek(params: {
     where: {
       userId: params.userId,
       projectId: params.projectId,
-      status: { in: ["parsed", "partial"] },
+      status: { in: READABLE_STATUSES },
     },
     select: { id: true },
   });
@@ -666,14 +719,29 @@ export async function selectFilesWithDeepSeek(params: {
   }
 }
 
+// 自动目录仅用于推荐。引号原词、标识符和课程术语单独查正文，
+// 避免通用二元词占满候选窗口，或目录没有为该词生成摘要。
+function literalSearchTerms(query: string): string[] {
+  const quoted = Array.from(query.matchAll(/[`"“‘']([^`"”’'\n]{2,128})[`"”’']/gu), m => m[1]);
+  if (quoted.length) return quoted.slice(0, 4);
+  const identifiers = query.match(/[a-zA-Z][a-zA-Z0-9_+-]{1,127}/g);
+  if (identifiers) return [...new Set(identifiers)].slice(0, 4);
+  return query
+    .split(/[^\p{Script=Han}]+|根据|老师|课上|课堂|怎么|如何|讲的|讲过|请问|解释|复习|查找|笔记|资料|课件|文档|项目|提到|在哪|哪里|什么|说明|计算|推导|证明/gu)
+    .filter(term => term.length >= 2 && term.length <= 32)
+    .slice(0, 4);
+}
+
 export async function searchChunksByKeyword(params: {
   userId: string;
   projectId: string;
   query: string;
   fileAssetIds?: string[];
   limit?: number;
+  literalTerms?: string[];
 }): Promise<KeywordChunkResult[]> {
-  const keywords = extractKeywords(params.query);
+  if (params.fileAssetIds?.length === 0) return [];
+  const keywords = params.literalTerms?.map(term => term.toLowerCase()) ?? extractKeywords(params.query);
   if (keywords.length === 0) return [];
 
   const limit = params.limit || 12;
@@ -687,8 +755,9 @@ export async function searchChunksByKeyword(params: {
       ...(params.fileAssetIds?.length
         ? { fileAssetId: { in: params.fileAssetIds } }
         : {}),
+      fileAsset: { userId: params.userId, projectId: params.projectId, status: { in: READABLE_STATUSES } },
       OR: keywords.map((keyword) => ({
-        content: { contains: keyword, mode: "insensitive" as const },
+        content: { contains: keyword.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const },
       })),
     },
     orderBy: [{ fileAssetId: "asc" }, { chunkIndex: "asc" }],
@@ -732,14 +801,15 @@ export async function hybridSearch(params: {
   fileAssetIds?: string[];
   limit?: number;
 }): Promise<KeywordChunkResult[]> {
-  const cached = await getSearchCache(
-    params.projectId,
-    params.query,
-    params.fileAssetIds
-  );
+  if (params.fileAssetIds?.length === 0) return [];
+  const limit = params.limit ?? 10;
+  // 防止不同用户、返回条数和向量降级路径共用同一份排名。
+  const cacheQuery = crypto.createHash("sha256")
+    .update(JSON.stringify([params.userId, limit, params.queryEmbedding?.length, params.query]))
+    .digest("hex");
+  const cached = await getSearchCache(params.projectId, cacheQuery, params.fileAssetIds);
   if (cached) return cached;
 
-  const limit = params.limit ?? 10;
   const [vectorResults, keywordResults] = await Promise.all([
     params.queryEmbedding
       ? searchSimilarChunks({
@@ -773,12 +843,17 @@ export async function hybridSearch(params: {
     .slice(0, limit)
     .map(([id]) => id);
   if (sortedIds.length === 0) {
-    await setSearchCache(params.projectId, params.query, params.fileAssetIds, []);
+    await setSearchCache(params.projectId, cacheQuery, params.fileAssetIds, []);
     return [];
   }
 
   const chunks = await prisma.documentChunk.findMany({
-    where: { id: { in: sortedIds }, userId: params.userId },
+    where: {
+      id: { in: sortedIds },
+      userId: params.userId,
+      projectId: params.projectId,
+      ...(params.fileAssetIds ? { fileAssetId: { in: params.fileAssetIds } } : {}),
+    },
     select: {
       id: true,
       content: true,
@@ -805,7 +880,7 @@ export async function hybridSearch(params: {
     }];
   });
 
-  await setSearchCache(params.projectId, params.query, params.fileAssetIds, result);
+  await setSearchCache(params.projectId, cacheQuery, params.fileAssetIds, result);
   return result;
 }
 
@@ -845,8 +920,8 @@ export async function retrieveProjectContext(
   let scopeSource: ContextRetrievalDebug["scopeSource"] =
     selectedFileIds.length > 0 ? "selected_files" : "project";
   let candidateFiles: ContextFile[] = [];
-  const corpusWideTask = selectedFileIds.length === 0 &&
-    isCorpusWideTask(params.query);
+  const corpusWideTask = isCorpusWideTask(params.query);
+  const loadEntireProject = corpusWideTask && selectedFileIds.length === 0;
 
   if (!shouldUseProjectContext(params.query, selectedFileIds, params.forceProjectContext)) {
     const debug = debugPayload({ strategy: "no_context" });
@@ -860,12 +935,12 @@ export async function retrieveProjectContext(
     };
   }
 
-  if (corpusWideTask) {
+  if (loadEntireProject) {
     candidateFiles = await prisma.fileAsset.findMany({
       where: {
         userId: params.userId,
         projectId: params.projectId,
-        status: { in: ["parsed", "partial"] },
+        status: { in: READABLE_STATUSES },
       },
       orderBy: { createdAt: "asc" },
       select: {
@@ -897,7 +972,7 @@ export async function retrieveProjectContext(
     }
   }
 
-  if (!corpusWideTask && contextFileIds.length > 0) {
+  if (!loadEntireProject && contextFileIds.length > 0) {
     const fileOrder = new Map(contextFileIds.map((id, index) => [id, index]));
     const files = await prisma.fileAsset.findMany({
       where: {
@@ -917,19 +992,19 @@ export async function retrieveProjectContext(
       },
     });
 
-    candidateFiles = files.sort(
+    candidateFiles = files.filter(file => fileOrder.has(file.id)).sort(
       (a, b) => (fileOrder.get(a.id) ?? 0) - (fileOrder.get(b.id) ?? 0)
     );
   }
 
   const parsedCandidateFiles = candidateFiles.filter((file) => {
     const content = getEffectiveFileContent(file);
-    return Boolean(content) && ["parsed", "partial"].includes(file.status);
+    return Boolean(content.trim()) && READABLE_STATUSES.includes(file.status);
   });
   const candidateFileIds = candidateFiles
-    .filter((file) => ["parsed", "partial"].includes(file.status))
+    .filter((file) => READABLE_STATUSES.includes(file.status))
     .map((file) => file.id);
-  const hasFileScope = contextFileIds.length > 0;
+  const hasFileScope = corpusWideTask || contextFileIds.length > 0;
   const scopedFileIds = hasFileScope ? candidateFileIds : undefined;
   const candidateFileCount = contextFileIds.length > 0
     ? candidateFileIds.length
@@ -972,37 +1047,10 @@ export async function retrieveProjectContext(
         },
       });
 
-  if (corpusWideTask && candidateFiles.length > 0) {
-    // 全项目任务:按文件数分配预算,对每份文件做 头/中/尾 三段采样,
-    // 替代此前"只读每份文件第一个 chunk"的做法,让长文档后半部分也能进入上下文。
-    const perFileChars = Math.max(
-      CORPUS_MIN_SNIPPET_CHARS,
-      Math.min(
-        CORPUS_MAX_SNIPPET_CHARS,
-        Math.floor(CORPUS_SAMPLE_BUDGET_CHARS / candidateFiles.length)
-      )
-    );
-    for (const file of candidateFiles) {
-      const content =
-        getEffectiveFileContent(file);
-      if (!content) continue;
-      const key = `${file.id}:corpus-sample`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      matchedChunkCount += 1;
-      sections.push({
-        key,
-        kind: "chunk",
-        fileAssetId: file.id,
-        markdown: `## 来源：${file.originalName}\n\n> 以下资料来自全项目课件整理范围（节选采样）。${parserNotice(file)}\n\n${sampleFileContent(content, perFileChars)}`,
-      });
-    }
-  }
-
   let degradationNotice: string | null = null;
 
+  let chunks: KeywordChunkResult[] = [];
   if (strategy !== "full_document" && chunkCount > 0) {
-    let chunks: KeywordChunkResult[] = [];
     if (strategy === "hybrid_search") {
       const queryEmbedding = await params.loadQueryEmbedding?.();
       generatedQueryEmbedding = Boolean(queryEmbedding?.length);
@@ -1027,22 +1075,40 @@ export async function retrieveProjectContext(
         limit: DEFAULT_RETRIEVAL_LIMIT,
       });
     }
+  }
 
-    matchedChunkCount += chunks.length;
-    for (const chunk of chunks) {
-      const key = `${chunk.fileAssetId || "none"}:${chunk.chunkIndex}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      sections.push({
-        key,
-        kind: "chunk",
-        fileAssetId: chunk.fileAssetId || "",
-        markdown: `## 来源：${chunk.originalName || chunk.title || "项目资料"}（chunk ${chunk.chunkIndex + 1}）\n\n> 以下资料来自用户选中文件或项目资料检索。\n\n${chunk.content}`,
-      });
+  if (scopeSource === "agentic_file_scope") {
+    const extra = await searchChunksByKeyword({
+      userId: params.userId,
+      projectId: params.projectId,
+      query: params.query,
+      literalTerms: literalSearchTerms(params.query),
+      limit: 3,
+    });
+    if (extra.length) {
+      chunks = [...extra, ...chunks];
+      scopeSource = "project";
     }
   }
 
-  if (strategy === "full_document" || sections.length === 0) {
+  const scope = scopeSource !== "project" && scopedFileIds && new Set(scopedFileIds);
+  for (const chunk of chunks) {
+    if (sections.length >= DEFAULT_RETRIEVAL_LIMIT) break;
+    if (!chunk.fileAssetId || (scope && !scope.has(chunk.fileAssetId)) || !chunk.content.trim()) continue;
+    const key = `${chunk.fileAssetId}:${chunk.chunkIndex}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matchedChunkCount++;
+    const title = chunk.originalName || chunk.title || "项目资料";
+    sections.push({
+      fileAssetId: chunk.fileAssetId,
+      title,
+      heading: `## 来源：${title}（chunk ${chunk.chunkIndex + 1}）\n\n> 以下资料来自用户选中文件或项目资料检索。\n\n`,
+      body: chunk.content,
+    });
+  }
+
+  if (strategy === "full_document" || (!corpusWideTask && sections.length === 0)) {
     const allowSmallFullFallback =
       strategy === "full_document" ||
       (selectedFileIds.length > 0 &&
@@ -1059,10 +1125,10 @@ export async function retrieveProjectContext(
         seen.add(key);
         fullDocumentChars += content.length;
         sections.push({
-          key,
-          kind: "full",
           fileAssetId: file.id,
-          markdown: `## 来源：${file.originalName}\n\n> ${parserNotice(file)}\n\n${content}`,
+          title: file.originalName,
+          heading: `## 来源：${file.originalName}\n\n> ${parserNotice(file)}\n\n`,
+          body: content,
         });
       }
     }
@@ -1072,86 +1138,14 @@ export async function retrieveProjectContext(
     fullDocumentChars = selectedFullDocumentChars;
   }
 
-  if (
-    sections.length === 0 &&
-    strategy === "hybrid_search" &&
-    generatedQueryEmbedding
-  ) {
-    const keywordChunks = await searchChunksByKeyword({
-      userId: params.userId,
-      projectId: params.projectId,
-      query: params.query,
-      fileAssetIds: scopedFileIds,
-      limit: DEFAULT_RETRIEVAL_LIMIT,
-    });
-
-    for (const chunk of keywordChunks) {
-      const key = `${chunk.fileAssetId || "none"}:${chunk.chunkIndex}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      sections.push({
-        key,
-        kind: "chunk",
-        fileAssetId: chunk.fileAssetId || "",
-        markdown: `## 来源：${chunk.originalName || chunk.title || "项目资料"}（chunk ${chunk.chunkIndex + 1}）\n\n> 以下资料来自用户选中文件或项目资料检索。\n\n${chunk.content}`,
-      });
-    }
-    matchedChunkCount = keywordChunks.length;
-  }
-
-  if (sections.length === 0) {
-    const debug = debugPayload({
-      strategy,
-      scopeSource,
-      candidateFileCount,
-      matchedChunkCount,
-      generatedQueryEmbedding,
-    });
-    return {
-      context: "",
-      notice: "未找到可用于回答的项目资料。",
-      usedFileIds: [],
-      truncated: false,
-      debug,
-      sources: [],
-    };
-  }
-
-  let context = "";
-  let truncated = false;
-  for (const section of sections) {
-    const separator = context ? "\n\n---\n\n" : "";
-    const remaining = params.maxChars - context.length - separator.length;
-    if (remaining <= 0) {
-      truncated = true;
-      break;
-    }
-    if (section.markdown.length > remaining) {
-      context += `${separator}${safeTextPrefix(section.markdown, remaining)}`;
-      truncated = true;
-      break;
-    }
-    context += `${separator}${section.markdown}`;
-  }
-
-  const fileNameById = new Map(candidateFiles.map((file) => [file.id, file.originalName]));
-  const snippetsByFile = new Map<string, string>();
-  for (const section of sections) {
-    if (!snippetsByFile.has(section.fileAssetId)) {
-      snippetsByFile.set(section.fileAssetId, section.markdown.slice(0, 240));
-    }
-  }
-  const sources = [...snippetsByFile.entries()].map(([fileAssetId, snippet]) => ({
-    fileAssetId,
-    title: fileNameById.get(fileAssetId) || "项目资料",
-    snippet,
-  }));
-
+  const packed = packContext(
+    sections,
+    corpusWideTask ? parsedCandidateFiles : [],
+    params.maxChars
+  );
   return {
-    context,
-    notice: degradationNotice,
-    usedFileIds: [...new Set(sections.map((section) => section.fileAssetId).filter(Boolean))],
-    truncated,
+    ...packed,
+    notice: packed.context ? degradationNotice : "未找到可用于回答的项目资料。",
     debug: debugPayload({
       strategy,
       scopeSource,
@@ -1159,10 +1153,9 @@ export async function retrieveProjectContext(
       matchedChunkCount,
       generatedQueryEmbedding,
       fullDocumentChars,
-      finalContextChars: context.length,
-      truncated,
+      finalContextChars: packed.context.length,
+      truncated: packed.truncated,
     }),
-    sources,
   };
 }
 

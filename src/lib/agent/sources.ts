@@ -63,6 +63,28 @@ export function extractSourcesFromToolResult(
   toolId: string,
   result: Record<string, unknown>
 ): AgentSource[] {
+  if (toolId === "document.search") {
+    const hits = Array.isArray(result.hits) ? result.hits : [];
+    return aggregateSources(hits.flatMap(hit => {
+      const record = asRecord(hit);
+      const fileId = asString(record?.fileAssetId) ?? asString(result.fileAssetId);
+      const title = asString(record?.filename) ?? asString(result.filename);
+      const snippet = asString(record?.excerpt);
+      return fileId && title && snippet ? [{ type: "project_file" as const, fileId, title, snippet }] : [];
+    }), Infinity);
+  }
+  if (["document.read", "document.locate", "document.visual"].includes(toolId)) {
+    const fileId = asString(result.fileAssetId);
+    const title = asString(result.filename);
+    const records = Array.isArray(result.pages) ? result.pages : Array.isArray(result.objects) ? result.objects : [result.object];
+    const hasContent = records.some(item => {
+      const row = asRecord(item);
+      return asString(row?.rawText) || asString(row?.text);
+    });
+    if (!fileId || !title || (!hasContent && !asString(result.observation))) return [];
+    return [{ type: "project_file", fileId, title }];
+  }
+
   if (toolId === "project_rag.search") {
     const hits = Array.isArray(result.hits) ? result.hits : [];
     return hits.flatMap((hit) => {
@@ -83,6 +105,7 @@ export function extractSourcesFromToolResult(
   }
 
   if (toolId === "project_files.read") {
+    if (!asString(result.text)) return [];
     const title = asString(result.name) ?? asString(result.originalName);
     const fileId = asString(result.id) ?? asString(result.fileId);
     if (!title || !fileId) return [];
@@ -95,18 +118,6 @@ export function extractSourcesFromToolResult(
         mimeType: result.mimeType,
       },
     }];
-  }
-
-  if (toolId === "project_files.list") {
-    const files = Array.isArray(result.files) ? result.files : [];
-    return files.flatMap((file) => {
-      const record = asRecord(file);
-      if (!record) return [];
-      const title = asString(record.name) ?? asString(record.originalName);
-      const fileId = asString(record.id);
-      if (!title || !fileId) return [];
-      return [{ type: "project_file" as const, title, fileId }];
-    });
   }
 
   if (toolId === "web.fetch") {

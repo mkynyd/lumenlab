@@ -94,5 +94,5 @@ export async function inspectDocumentVisual(ctx: ToolExecutionContext, input: { 
     parseRunId: parse.id, pageNumber: page, objectId: input.objectId, query: input.query, excerpt: response.text,
     locator: { mode: embedded ? "object-image" : "page-render", pageNumber: page ?? null },
   });
-  return { fileAssetId: file.id, pageNumber: page, objectId: input.objectId, evidenceId: evidence.id, observation: response.text };
+  return { fileAssetId: file.id, filename: file.originalName, pageNumber: page, objectId: input.objectId, evidenceId: evidence.id, observation: response.text };
 }

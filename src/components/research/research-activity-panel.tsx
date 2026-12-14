@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Check, Circle, Globe, Page, Search, Xmark } from "iconoir-react";
 import { Button } from "@/components/ui/button";
-import type { ResearchSourceView } from "@/lib/research/research-view-model";
+import { CitationRow, type CitationSource } from "@/components/ui/citation-row";
 
 interface ResearchActivityEvent {
   kind?: string;
@@ -17,8 +17,6 @@ interface ResearchActivityEvent {
   };
 }
 
-const COLLAPSED_SOURCE_COUNT = 6;
-
 /** 水合检测用的空订阅（同 theme-toggle）。 */
 const subscribeToHydration = () => () => undefined;
 
@@ -30,18 +28,9 @@ function activityIcon(kind: string | undefined) {
   return <Circle width={16} height={16} />;
 }
 
-function sourceHost(source: ResearchSourceView): string | null {
-  if (!source.url) return null;
-  try {
-    return new URL(source.url).hostname.replace(/^www\./, "");
-  } catch {
-    return null;
-  }
-}
-
 /**
  * 研究活动滑出面板（进行中状态的右侧记录）：当前阶段 + 公开事件流 +
- * 研究来源 chip 列表。结构对齐参考 UI 的右侧研究来源/状态面板。
+ * 折叠的研究来源。
  *
  * 标题固定为「研究活动」：研究目标已在主卡展示，这里不再重复；
  * Escape 关闭，打开时焦点移入关闭按钮，关闭后由调用方还回触发按钮。
@@ -54,10 +43,9 @@ export function ResearchActivityPanel({
 }: {
   stageLabel: string;
   events: ResearchActivityEvent[];
-  sources: ResearchSourceView[];
+  sources: CitationSource[];
   onClose: () => void;
 }) {
-  const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // portal 到 body：避免被工作台主内容的动画层叠上下文困住（同阅读器）。
   // useSyncExternalStore 水合检测（同 theme-toggle），避免 effect 内同步 setState。
@@ -70,16 +58,13 @@ export function ResearchActivityPanel({
   useEffect(() => {
     closeButtonRef.current?.focus();
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
   const visibleEvents = events.slice(0, 12);
-  const visibleSources = sourcesExpanded ? sources : sources.slice(0, COLLAPSED_SOURCE_COUNT);
-  const hiddenSources = sources.length - visibleSources.length;
-
   if (!mounted) return null;
 
   return createPortal(
@@ -122,27 +107,9 @@ export function ResearchActivityPanel({
         </section>
 
         {sources.length > 0 ? (
-          <section aria-label="研究来源" className="mt-7">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-xs font-medium text-[var(--color-text-primary)]">研究来源</h3>
-              <span className="text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{sources.length}</span>
-            </div>
-            <ul className="mt-3 flex flex-wrap gap-1.5" aria-label="最近读取来源">
-              {visibleSources.map((source) => (
-                <li key={source.id} className="max-w-full rounded-full bg-[var(--color-panel-muted)] px-2.5 py-1 text-[11px] text-[var(--color-text-secondary)]">
-                  <span className="block max-w-44 truncate">{sourceHost(source) ?? source.title}</span>
-                </li>
-              ))}
-            </ul>
-            {hiddenSources > 0 ? (
-              <button
-                type="button"
-                onClick={() => setSourcesExpanded(true)}
-                className="mt-3 rounded-[var(--radius-sm)] px-1 py-0.5 text-[11px] text-[var(--color-text-tertiary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]"
-              >
-                再显示 {hiddenSources} 个
-              </button>
-            ) : null}
+          <section aria-label="研究来源" className="mt-5 flex items-center justify-between gap-3">
+            <h3 className="text-xs font-medium text-[var(--color-text-primary)]">研究来源</h3>
+            <CitationRow sources={sources} />
           </section>
         ) : null}
       </aside>

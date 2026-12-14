@@ -21,6 +21,25 @@ describe("agent sources", () => {
     ]);
   });
 
+  it("does not cite directory entries or empty file reads", () => {
+    const file = { name: "笔记", id: "a" };
+    expect(extractSourcesFromToolResult("project_files.list", { files: [file] })).toEqual([]);
+    expect(extractSourcesFromToolResult("project_files.read", { ...file, text: " " })).toEqual([]);
+    expect(extractSourcesFromToolResult("project_files.read", { ...file, text: "笔记正文" })).toHaveLength(1);
+  });
+
+  it("only credits structured reads, observations and distinct nonempty hits", () => {
+    const file = { fileAssetId: "f", filename: "课件.pdf" };
+    const expected = { type: "project_file", fileId: "f", title: "课件.pdf" };
+    const hit = { ...file, excerpt: "卷积" };
+    expect(extractSourcesFromToolResult("document.search", { hits: [hit, hit, { ...file, excerpt: "" }] }))
+      .toEqual([{ ...expected, snippet: "卷积" }]);
+    expect(extractSourcesFromToolResult("document.read", { ...file, pages: [{ rawText: "卷积" }] })).toEqual([expected]);
+    expect(extractSourcesFromToolResult("document.read", { ...file, objects: [{ text: " " }] })).toEqual([]);
+    expect(extractSourcesFromToolResult("document.visual", { ...file, observation: "图像" })).toEqual([expected]);
+    expect(extractSourcesFromToolResult("document.walk", { ...file, objects: [{}] })).toEqual([]);
+  });
+
   it("builds project file sources from RAG hits", () => {
     const sources = extractSourcesFromToolResult("project_rag.search", {
       hits: [

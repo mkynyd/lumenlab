@@ -25,7 +25,7 @@ const trace: AssistantProcessTrace = {
 };
 
 describe("AssistantProcess", () => {
-  it("在同一过程区显示思考、计划、工具和逐条来源", () => {
+  it("生成时将工具来源收进图标，点击才显示详情", () => {
     render(
       <AssistantProcess
         trace={trace}
@@ -38,6 +38,8 @@ describe("AssistantProcess", () => {
     expect(screen.getByText("先核对事实，再组织回答。")).toBeTruthy();
     expect(screen.getByText("搜索可信来源")).toBeTruthy();
     expect(screen.getByText("搜索公开资料")).toBeTruthy();
+    expect(screen.queryByText("来源一")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 个来源" }));
     expect(screen.getByText("来源一")).toBeTruthy();
     expect(screen.getByText("example.org")).toBeTruthy();
   });

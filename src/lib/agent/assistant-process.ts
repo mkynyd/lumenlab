@@ -1,6 +1,6 @@
 import { readArtifactDownload, type ArtifactDownload } from "@/lib/artifacts/download";
 import type { AgentPlan } from "./plan";
-import type { AgentSource } from "./sources";
+import { aggregateSources, type AgentSource } from "./sources";
 import type { AgentEvent, ToolCallPreview } from "./types";
 
 export type AssistantProcessToolStatus =
@@ -128,15 +128,10 @@ export function reduceAssistantProcess(
   }
   if (event.type === "tool_source_discovered") {
     return updateTool(trace, event.executionId, (tool) => {
-      const exists = tool.sources.some((source) =>
-        source.url && event.source.url
-          ? source.url === event.source.url
-          : source.title === event.source.title
-      );
       return {
         ...tool,
         status: "executing",
-        sources: exists ? tool.sources : [...tool.sources, event.source],
+        sources: aggregateSources([...tool.sources, event.source], Infinity),
       };
     });
   }

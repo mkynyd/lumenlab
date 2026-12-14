@@ -22,7 +22,7 @@ import { attachmentKindFromMimeType } from "@/lib/files/attachment-kind";
 import type { ProjectType } from "@/components/chat/quick-task-bar";
 import { queryKeys } from "@/lib/query-keys";
 import type { ArtifactDownload } from "@/lib/artifacts/download";
-import type { AgentSource } from "@/lib/agent/sources";
+import { aggregateSources, type AgentSource } from "@/lib/agent/sources";
 import { CHAT_ATTACHMENT_EVENTS_HEADER } from "@/lib/agent/event-stream";
 import type { AgentPlan } from "@/lib/agent/plan";
 import {
@@ -575,7 +575,12 @@ export function useChat(options: UseChatOptions = {}) {
                 setMessages((prev) =>
                   prev.map((message) =>
                     message.id === streamingId
-                      ? { ...message, sources: event.sources }
+                      ? {
+                          ...message,
+                          sources: event.append
+                            ? aggregateSources([...(message.sources ?? []), ...event.sources], Infinity)
+                            : event.sources,
+                        }
                       : message
                   )
                 );

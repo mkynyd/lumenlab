@@ -220,6 +220,8 @@ export type AgentEvent =
   | {
       type: "sources_updated";
       sources: AgentSource[];
+      /** First batch replaces the list. Later batches extend the same snapshot. */
+      append?: boolean;
     }
   | {
       /** A source returned by a real tool execution, emitted in result order. */

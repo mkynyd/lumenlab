@@ -90,9 +90,20 @@ describe("ToolRunner", () => {
     ]);
   });
 
-  it("reuses a terminal durable tool result without repeating the handler", async () => {
+  it.each([
+    ["succeeded", false],
+    ["succeeded", true],
+    ["failed", false],
+    ["cancelled", false],
+    ["blocked", false],
+    ["pending_approval", false],
+  ] as const)("replays %s without repeating the handler (aborted: %s)", async (status, aborted) => {
     const operations: string[] = [];
-    const tool = metadata("project_files.list");
+    const tool = metadata("project_rag.search");
+    const summary = { hits: [
+      { fileId: "a", file: "a.md", snippet: "第一段" },
+      { fileId: "b", file: "b.md", snippet: "第二段" },
+    ] };
     const runner = createToolRunner({
       resolveTool: () => tool,
       resolveSkill: () => undefined,
@@ -110,8 +121,8 @@ describe("ToolRunner", () => {
           });
           return {
             id: "tool-execution-1",
-            status: "succeeded",
-            resultSummary: { files: ["notes.md"] },
+            status,
+            resultSummary: summary,
           };
         },
         markBlocked: async () => {},
@@ -143,17 +154,30 @@ describe("ToolRunner", () => {
           conversationId: "conversation-1",
           agentExecutionId: "agent-run-1",
           sessionApprovals: new Map(),
+          signal: aborted ? AbortSignal.abort() : undefined,
         },
       },
-      (event) => operations.push(`emit:${event.type}`)
+      (event) => {
+        operations.push(`emit:${event.type}`);
+        if (event.type === "tool_source_discovered") {
+          expect(event.executionId).toBe("tool-execution-1");
+          expect(event.source.fileId).toBe(summary.hits[operations.length - 1].fileId);
+          expect(event.index).toBe(operations.length - 1);
+          expect(event.total).toBe(2);
+        }
+      }
     );
 
-    expect(result).toEqual({
-      status: "succeeded",
-      executionId: "tool-execution-1",
-      summary: { files: ["notes.md"] },
-    });
-    expect(operations).toEqual(["emit:tool_completed"]);
+    if (status === "succeeded") {
+      expect(result).toEqual({ status, executionId: "tool-execution-1", summary });
+      expect(operations).toEqual([
+        ...(aborted ? [] : ["emit:tool_source_discovered", "emit:tool_source_discovered"]),
+        "emit:tool_completed",
+      ]);
+    } else {
+      expect(result.status).toBe(status === "cancelled" ? "failed" : status);
+      expect(operations).toEqual(status === "pending_approval" ? [] : ["emit:tool_failed"]);
+    }
   });
 
   it.each([

@@ -3,11 +3,12 @@ import { assertProjectOwned } from "../shared/sanitize";
 
 export async function listProjectFiles(
   userId: string,
-  projectId: string
+  projectId: string,
+  selectedFileIds?: string[]
 ): Promise<Record<string, unknown>> {
   await assertProjectOwned(userId, projectId);
   const files = await prisma.fileAsset.findMany({
-    where: { userId, projectId },
+    where: { userId, projectId, ...(selectedFileIds?.length ? { id: { in: selectedFileIds } } : {}) },
     select: {
       id: true,
       originalName: true,

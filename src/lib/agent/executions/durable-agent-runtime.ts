@@ -337,9 +337,9 @@ function sanitizeOperationalEvent(event: AgentEvent): Record<string, unknown> {
   if (event.type === "sources_updated") {
     return {
       ...event,
-      sources: event.sources.slice(0, 50).map((source) => ({
+      sources: event.sources.map((source) => ({
         ...source,
-        snippet: source.snippet?.slice(0, 500),
+        snippet: undefined,
         metadata: undefined,
       })),
     };
@@ -357,9 +357,17 @@ function sanitizeOperationalEvent(event: AgentEvent): Record<string, unknown> {
   return event as unknown as Record<string, unknown>;
 }
 
-function eventJson(event: AgentEvent): string | null {
+// Keep source titles and links in replay, without copying document bodies.
+// Each eventJson has a 20k string limit. Split at source boundaries.
+function* operationalBatches(event: AgentEvent): Generator<string> {
   const serialized = JSON.stringify(sanitizeOperationalEvent(event));
-  return serialized.length <= 18_000 ? serialized : null;
+  if (serialized.length <= 18_000) {
+    yield serialized;
+  } else if (event.type === "sources_updated" && event.sources.length > 1) {
+    const mid = Math.floor(event.sources.length / 2);
+    yield* operationalBatches({ ...event, sources: event.sources.slice(0, mid) });
+    yield* operationalBatches({ ...event, append: true, sources: event.sources.slice(mid) });
+  }
 }
 
 function eventKey(serialized: string) {
@@ -379,13 +387,18 @@ async function appendOperationalEvent(
   context: AgentExecutionHandlerContext,
   event: AgentEvent
 ) {
-  const serialized = eventJson(event);
-  if (!serialized) return;
-  await context.appendEvent({
-    key: `agent_event:${eventKey(serialized)}`,
-    type: "agent_event",
-    payload: { eventJson: serialized },
-  });
+  // Two snapshots may share batches (e.g. after a tool adds a source).
+  // Key them by snapshot too, so a replay never skips an unchanged middle batch.
+  const snapshot = event.type === "sources_updated"
+    ? eventKey(JSON.stringify(sanitizeOperationalEvent(event))) + ":"
+    : "";
+  for (const serialized of operationalBatches(event)) {
+    await context.appendEvent({
+      key: `agent_event:${snapshot}${eventKey(serialized)}`,
+      type: "agent_event",
+      payload: { eventJson: serialized },
+    });
+  }
 }
 
 async function appendOutput(

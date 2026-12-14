@@ -35,6 +35,8 @@ export const MAX_AUTO_MEDIA_IMAGES = 4;
 export const MAX_MEDIA_BYTES = 24 * 1024 * 1024;
 
 export interface LoadedMedia {
+  /** 与 attachments 顺序一致，只保留通过预算检查的资源 ID，允许同名。 */
+  loadedIds: string[];
   attachments: ServerFileAttachment[];
   /** 因读取失败或超出数量/字节预算而未携带的名称。 */
   missed: string[];
@@ -69,6 +71,7 @@ export async function loadMediaRefsWithinBudget(
   const maxCount = options.maxCount ?? MAX_MEDIA_IMAGES;
   const maxBytes = options.maxBytes ?? MAX_MEDIA_BYTES;
   const attachments: ServerFileAttachment[] = [];
+  const loadedIds: string[] = [];
   const missed: string[] = [];
   let totalBytes = 0;
   for (const ref of refs) {
@@ -91,8 +94,9 @@ export async function loadMediaRefsWithinBudget(
     }
     totalBytes += loaded.size;
     attachments.push(loaded);
+    loadedIds.push(ref.id);
   }
-  return { attachments, missed };
+  return { attachments, loadedIds, missed };
 }
 
 export function isImageMediaRef(ref: Pick<MediaRef, "mimeType">): boolean {

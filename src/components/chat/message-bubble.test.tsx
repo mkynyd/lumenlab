@@ -160,6 +160,20 @@ describe("消息操作", () => {
     expect(screen.queryByRole("button", { name: "思考过程" })).toBeNull();
   });
 
+  it("191 份同名学期资料默认只显示三个图标，末项保留独立链接", () => {
+    render(<MessageBubble role="assistant" content="回复" sources={Array.from({ length: 191 }, (_, i) => ({
+      type: "project_file" as const, fileId: String(i), title: "课堂笔记.pdf",
+    }))} />);
+    const trigger = screen.getByRole("button", { name: "191 个来源" });
+    expect(trigger.querySelectorAll("svg")).toHaveLength(3);
+    expect(screen.queryByText("课堂笔记.pdf")).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getAllByText("课堂笔记.pdf")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "查看全部 191 个来源" }));
+    expect(screen.getAllByText("课堂笔记.pdf")).toHaveLength(191);
+    expect(document.querySelector('a[href="/files/190"]')).toBeTruthy();
+  });
+
   it("展开全部来源并保留网页、项目资料和无链接的历史来源", () => {
     render(<MessageBubble role="assistant" content="回复" sources={[
       { type: "web", title: "网页证据", url: "https://example.com/1" },

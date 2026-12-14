@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   queryRawUnsafe: vi.fn(),
   projectIndexFindUnique: vi.fn(),
   getProviderApiKey: vi.fn(),
+  matchProjectIndex: vi.fn(),
   createTextMessage: vi.fn(),
   loadQueryEmbedding: vi.fn(),
 }));
@@ -21,6 +22,14 @@ vi.mock("@/lib/db", () => ({
     projectIndex: { findUnique: mocks.projectIndexFindUnique },
     $queryRawUnsafe: mocks.queryRawUnsafe,
   },
+}));
+
+vi.mock("@/lib/rag/project-index", () => ({
+  matchProjectIndex: mocks.matchProjectIndex,
+}));
+
+vi.mock("@/lib/models/text-access", () => ({
+  getTextCompletionAccess: mocks.getProviderApiKey,
 }));
 
 vi.mock("@/lib/data/provider-access", () => ({
@@ -71,6 +80,7 @@ describe("retrieveProjectContext", () => {
         "  - 摘要：实验报告资料",
       ].join("\n"),
     });
+    mocks.matchProjectIndex.mockResolvedValue({ fullLoadFileIds: [] });
     mocks.getProviderApiKey.mockRejectedValue(new Error("no provider"));
     mocks.createTextMessage.mockResolvedValue("[]");
     mocks.loadQueryEmbedding.mockResolvedValue([0.1, 0.2, 0.3]);
@@ -350,12 +360,172 @@ describe("retrieveProjectContext", () => {
     expect(mocks.createTextMessage).not.toHaveBeenCalled();
     expect(result.debug.scopeSource).toBe("project");
     expect(result.debug.candidateFileCount).toBe(3);
-    expect(result.debug.matchedChunkCount).toBe(3);
+    expect(result.debug.matchedChunkCount).toBe(0);
+    expect(result.sources).toHaveLength(3);
     expect(result.context).toContain("1-1 电路模型.ppt");
     expect(result.context).toContain("2-1 等效变换.ppt");
     // 长文档的尾段采样必须进入上下文(修复此前只读第一个 chunk 的问题)
     expect(result.context).toContain("本章总结");
     expect(result.context).toContain("3-1 电容.ppt");
+  });
+
+  const files = Array.from({ length: 191 }, (_, i) => ({
+    id: `id-${i}`,
+    originalName: `第${i}讲.pdf`,
+    mimeType: "application/pdf",
+    status: "parsed",
+    textContent: `开头${i}` + "🧪".repeat(1800) + `结尾${i}`,
+    enhancedContent: null,
+    enhancementStatus: "none",
+    processingMetadata: null,
+  }));
+  const semester = {
+    userId: "user-1",
+    projectId: "project-1",
+    selectedFileIds: [] as string[],
+    query: "整理全部课件的知识点",
+    maxChars: 60000,
+  };
+  const hit = {
+    id: "last-chunk",
+    content: "唯一标记 END_TARGET_731",
+    title: files[190].originalName,
+    fileAssetId: files[190].id,
+    projectId: "project-1",
+    chunkIndex: 5,
+    fileAsset: { originalName: files[190].originalName },
+  };
+
+  it("keeps the ranked hit and samples all remaining files independently of creation order", async () => {
+    mocks.fileFindMany.mockResolvedValueOnce(files).mockResolvedValueOnce([...files].reverse());
+    mocks.chunkFindMany.mockResolvedValue([hit]);
+    const first = await retrieveProjectContext(semester);
+    const reversed = await retrieveProjectContext(semester);
+    expect(first.context).toEqual(reversed.context);
+    expect(first.context).toContain(hit.content);
+    expect(first.usedFileIds[0]).toBe(hit.fileAssetId);
+    expect(first.sources).toHaveLength(191);
+    expect(first.context.length).toBeLessThanOrEqual(60000);
+    expect(first.context).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(first.truncated).toBe(true);
+    for (const source of first.sources) {
+      expect(first.context).toContain(source.snippet);
+    }
+  });
+
+  it("samples only the selected 50, even for a request mentioning all courseware", async () => {
+    const selectedFileIds = files.slice(0, 50).map(f => f.id);
+    mocks.fileFindMany.mockResolvedValue(files);
+    mocks.chunkFindMany.mockResolvedValue([hit]);
+    const result = await retrieveProjectContext({ ...semester, selectedFileIds });
+    expect(new Set(result.usedFileIds)).toEqual(new Set(selectedFileIds));
+    expect(result.debug.scopeSource).toBe("selected_files");
+    expect(result.context).not.toContain(hit.content);
+    expect(result.context).toContain("结尾49");
+    expect(result.context.length).toBeLessThanOrEqual(60000);
+  });
+
+  it.each(["整理这学期的内容", "全部笔记", "帮我复习期末", "期末复习提纲"])(
+    "uses the full readable corpus for %s",
+    async query => {
+      mocks.fileFindMany.mockResolvedValue([
+        { ...files[0], status: "parsed_partial" },
+        { ...files[1], status: "partial" },
+        { ...files[2], status: "failed" },
+      ]);
+      const result = await retrieveProjectContext({ ...semester, query });
+      expect(mocks.matchProjectIndex).not.toHaveBeenCalled();
+      expect(mocks.fileFindMany.mock.calls[0][0].where.status.in).toContain("parsed_partial");
+      expect(new Set(result.usedFileIds)).toEqual(new Set(["id-0", "id-1"]));
+    }
+  );
+
+  it.each([
+    ["根据笔记查找 END_TARGET_731", "end\\_target\\_731"],
+    ["老师怎么讲的卷积", "卷积"],
+    ["根据课件解释“周期卷积定理”", "周期卷积定理"],
+  ])("supplements a 12-file index shortlist with exact project hits for %s", async (query, term) => {
+    const shortlist = files.slice(0, 12);
+    const ids = shortlist.map(f => f.id);
+    mocks.matchProjectIndex.mockResolvedValue({ fullLoadFileIds: ids });
+    mocks.fileFindMany.mockResolvedValue(shortlist);
+    mocks.chunkFindMany.mockImplementation(async ({ where }) => {
+      if (where.fileAssetId) return [{ ...hit, fileAssetId: ids[0], content: "前十二份近似内容" }];
+      expect(where).toMatchObject({
+        userId: semester.userId,
+        projectId: semester.projectId,
+        fileAsset: { userId: semester.userId, projectId: semester.projectId },
+        OR: [{ content: { contains: term, mode: "insensitive" } }],
+      });
+      return [{ ...hit, content: "周期卷积定理 END_TARGET_731" }];
+    });
+    const result = await retrieveProjectContext({ ...semester, query });
+    expect(result.usedFileIds).toEqual([hit.fileAssetId, ids[0]]);
+    expect(result.context).toContain("前十二份近似内容");
+    expect(result.context).toContain("END_TARGET_731");
+    mocks.chunkFindMany.mockClear();
+    const explicit = await retrieveProjectContext({ ...semester, query, selectedFileIds: ids });
+    expect(explicit.usedFileIds).toEqual([ids[0]]);
+    expect(explicit.context).not.toContain("END_TARGET_731");
+    for (const [{ where }] of mocks.chunkFindMany.mock.calls) {
+      expect(where.fileAssetId.in).toEqual(ids);
+    }
+  });
+
+  it("still searches literal terms when shortlisted files have no chunks", async () => {
+    mocks.matchProjectIndex.mockResolvedValue({ fullLoadFileIds: [files[0].id] });
+    mocks.fileFindMany.mockResolvedValue([files[0]]);
+    mocks.chunkCount.mockResolvedValue(0);
+    mocks.chunkFindMany.mockResolvedValue([hit]);
+    const result = await retrieveProjectContext({ ...semester, query: "根据课件解释 END_TARGET_731" });
+    expect(result.usedFileIds).toEqual([hit.fileAssetId]);
+  });
+
+  it("omits headings without bodies and never returns unseen snippets", async () => {
+    mocks.fileFindMany.mockResolvedValue(files);
+    mocks.chunkFindMany.mockResolvedValue([hit]);
+    const full = await retrieveProjectContext(semester);
+    const offset = full.context.indexOf(hit.content);
+    expect(offset).toBeGreaterThan(0);
+    const tiny = await retrieveProjectContext({ ...semester, maxChars: offset });
+    expect(tiny.sources).toEqual([]);
+    expect(tiny.usedFileIds).toEqual([]);
+    expect(tiny.context).toBe("");
+    const clipped = await retrieveProjectContext({ ...semester, maxChars: offset + 4 });
+    expect(clipped.sources).toEqual([{
+      fileAssetId: hit.fileAssetId, title: hit.title, snippet: "唯一标记",
+    }]);
+    expect(clipped.usedFileIds).toEqual([hit.fileAssetId]);
+    expect(clipped.context.length).toBe(offset + 4);
+  });
+
+  it("samples across the corpus when there is not enough space for every file", async () => {
+    mocks.fileFindMany.mockResolvedValueOnce(files).mockResolvedValueOnce([...files].reverse());
+    const input = { ...semester, maxChars: 2000 };
+    const first = await retrieveProjectContext(input);
+    const reversed = await retrieveProjectContext(input);
+    expect(first.context).toBe(reversed.context);
+    expect(first.context.length).toBeLessThanOrEqual(input.maxChars);
+    expect(first.usedFileIds.length).toBeGreaterThan(1);
+    expect(first.usedFileIds.length).toBeLessThan(files.length);
+    expect(first.context.match(/## 来源：/g)).toHaveLength(first.sources.length);
+  });
+
+  it("triggers project search for course questions and extracts the Chinese term", async () => {
+    for (const query of ["老师怎么讲的卷积", "卷积怎么算", "帮我复习期末"]) {
+      expect(shouldUseProjectContext(query)).toBe(true);
+    }
+    await searchChunksByKeyword({ ...semester, query: "卷积怎么算" });
+    expect(mocks.chunkFindMany.mock.calls[0][0].where.OR).toContainEqual({
+      content: { contains: "卷积", mode: "insensitive" },
+    });
+  });
+
+  it("treats an explicit empty file scope as no access", async () => {
+    const params = { ...semester, fileAssetIds: [] };
+    expect(await searchChunksByKeyword(params)).toEqual([]);
+    expect(await hybridSearch(params)).toEqual([]);
+    expect(mocks.chunkFindMany).not.toHaveBeenCalled();
   });
 
   it("does not generate query embedding when the scoped project has no searchable chunks", async () => {

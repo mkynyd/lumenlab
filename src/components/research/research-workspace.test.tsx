@@ -151,7 +151,7 @@ describe("ResearchWorkspaceView status and progress", () => {
     expect(screen.getByText("研究状态：排队中")).toBeInTheDocument();
   });
 
-  it("keeps the workspace usable after a run completes and puts the report first", () => {
+  it("keeps the workspace usable after a run completes and puts the report first", async () => {
     hooks.run = {
       ...hooks.run,
       data: runDetail({
@@ -181,6 +181,15 @@ describe("ResearchWorkspaceView status and progress", () => {
     expect(screen.getByText("MoE 路由研究")).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/输入一个研究问题/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续研究" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "展开阅读" }));
+    const reader = await screen.findByRole("dialog", { name: /阅读报告/ });
+    const toggle = within(reader).getByRole("button", { name: "报告来源与证据" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(within(reader).getByRole("complementary", { name: "报告来源与证据" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(reader).toBeInTheDocument();
   });
 
   it("builds a navigable outline from completed report headings", async () => {

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveProjectMediaContext,
+  MAX_PROJECT_IMAGES_BYTES,
   MAX_SELECTED_PROJECT_IMAGES,
 } from "./media-context";
 import { prisma } from "@/lib/db";
@@ -92,7 +93,48 @@ describe("resolveProjectMediaContext", () => {
     });
 
     expect(result.attachments).toHaveLength(MAX_SELECTED_PROJECT_IMAGES);
+    expect(result.sources.map(source => source.fileId)).toEqual(
+      selected.slice(0, MAX_SELECTED_PROJECT_IMAGES).map(file => file.id)
+    );
     expect(result.coverageNote).toContain("未随本次请求携带");
+  });
+
+  it.each([false, true])("只选文字时不自动带入项目图片，整库任务 %s", async (wholeCorpus) => {
+    const result = await resolveProjectMediaContext({
+      userId: "u1",
+      projectId: "p1",
+      selectedFiles: [{ id: "text", originalName: "笔记.md", mimeType: "text/markdown" }],
+      prompt: "整理全部课件",
+      includeProjectImages: true,
+      wholeCorpus,
+    });
+    expect(result).toEqual({ attachments: [], sources: [], coverageNote: null });
+    expect(prisma.fileAsset.findMany).not.toHaveBeenCalled();
+    expect(storage.readStoredObject).not.toHaveBeenCalled();
+  });
+
+  it("同名图片按选择顺序绑定 ID，跳过失效、读取失败和超预算项", async () => {
+    const images = ["missing", "bad", "ok", "large", "ok2"].map(id => asset(id, "图.png"));
+    vi.mocked(prisma.fileAsset.findMany).mockResolvedValue(images.slice(1).reverse() as never);
+    vi.mocked(storage.readStoredObject).mockImplementation(async ({ key }) => {
+      if (key === "files/bad.png") throw new Error("not found");
+      if (key === "files/large.png") return Buffer.alloc(MAX_PROJECT_IMAGES_BYTES);
+      return Buffer.from(key);
+    });
+    const result = await resolveProjectMediaContext({
+      userId: "u1",
+      projectId: "p1",
+      selectedFiles: images,
+      prompt: "比较选中图片",
+      includeProjectImages: true,
+      wholeCorpus: true,
+    });
+    expect(result.sources).toEqual([
+      { type: "project_file", fileId: "ok", title: "图.png" },
+      { type: "project_file", fileId: "ok2", title: "图.png" },
+    ]);
+    expect(result.attachments.map(a => a.data.toString())).toEqual(["files/ok.png", "files/ok2.png"]);
+    expect(result.coverageNote).toContain("以下 3 张");
   });
 
   it("未选文件且无需项目资料时不携带任何图片", async () => {
@@ -128,6 +170,9 @@ describe("resolveProjectMediaContext", () => {
 
     expect(result.attachments.map((a) => a.name)).toEqual(["细胞结构图.png"]);
     expect(result.coverageNote).toContain("自动携带");
+    expect(result.sources).toEqual([
+      { type: "project_file", fileId: "f1", title: "细胞结构图.png" },
+    ]);
   });
 
   it("整库快捷任务携带图片并显式说明覆盖范围", async () => {
@@ -148,6 +193,13 @@ describe("resolveProjectMediaContext", () => {
 
     expect(result.attachments).toHaveLength(3);
     expect(result.coverageNote).toContain("自动携带了 3 张项目图片");
+  });
+
+  it("只使用聊天附件剩余的数量与字节预算", async () => {
+    vi.mocked(prisma.fileAsset.findMany).mockResolvedValue([asset("a", "a.png"), asset("b", "b.png")] as never);
+    const request = { userId: "u", projectId: "p", selectedFiles: [], prompt: "看图", includeProjectImages: true, wholeCorpus: true };
+    expect((await resolveProjectMediaContext({ ...request, maxCount: 1 })).sources.map(s => s.fileId)).toEqual(["a"]);
+    expect((await resolveProjectMediaContext({ ...request, maxBytes: 512 })).sources).toEqual([]);
   });
 
   it("单张读取失败不阻塞其余图片，并计入覆盖说明", async () => {

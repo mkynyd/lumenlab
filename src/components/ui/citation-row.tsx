@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronUp, ExternalLink, Link2 } from "lucide-react";
+import { ExternalLink, Globe2, BookOpen } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 export interface CitationSource {
@@ -22,14 +22,22 @@ interface CitationRowProps {
 function Favicon({ source }: { source: CitationSource }) {
   return (
     <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-popover text-[11px] font-medium text-text-secondary">
-      {source.icon ?? source.domain.charAt(0).toUpperCase()}
+      {source.icon ?? (source.href ? <Globe2 size={13} /> : <BookOpen size={13} />)}
+    </span>
+  );
+}
+
+export function CitationIcons({ sources, maxIcons = 3 }: CitationRowProps) {
+  return (
+    <span aria-hidden className="flex items-center -space-x-1">
+      {sources.slice(0, maxIcons).map((source) => <Favicon key={source.id} source={source} />)}
     </span>
   );
 }
 
 const sourceFocus = "focus-visible:bg-[var(--color-interaction-hover)] focus-visible:text-text-primary focus-visible:outline-none";
 
-export function CitationRow({ sources, maxIcons = 4, previewCount = 4 }: CitationRowProps) {
+export function CitationRow({ sources, maxIcons = 3, previewCount = 4 }: CitationRowProps) {
   const [showAll, setShowAll] = useState(false);
   const openWithArrow = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -59,6 +67,7 @@ export function CitationRow({ sources, maxIcons = 4, previewCount = 4 }: Citatio
         <button
           type="button"
           aria-label={countLabel}
+          title={countLabel}
           onKeyDown={(event) => {
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             if (event.currentTarget.getAttribute("aria-expanded") === "true") return;
@@ -66,14 +75,9 @@ export function CitationRow({ sources, maxIcons = 4, previewCount = 4 }: Citatio
             openWithArrow.current = true;
             event.currentTarget.click();
           }}
-          className={`group inline-flex min-h-10 min-w-10 items-center justify-center gap-0.5 rounded-full px-1.5 md:gap-1.5 md:px-2 text-xs font-medium text-text-secondary hover:bg-[var(--color-interaction-hover)] hover:text-text-primary aria-expanded:bg-[var(--color-interaction-hover)] ${sourceFocus}`}
+          className={`inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-interaction-hover)] hover:text-text-primary aria-expanded:bg-[var(--color-interaction-hover)] ${sourceFocus}`}
         >
-          <span aria-hidden className="hidden items-center -space-x-1 md:flex">
-            {sources.slice(0, maxIcons).map((source) => <Favicon key={source.id} source={source} />)}
-          </span>
-          <Link2 size={17} aria-hidden className="md:hidden" />
-          <span className="hidden md:inline">{countLabel}</span>
-          <ChevronUp size={14} aria-hidden className="group-aria-expanded:rotate-180 motion-safe:transition-transform" />
+          <CitationIcons sources={sources} maxIcons={maxIcons} />
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -93,7 +97,7 @@ export function CitationRow({ sources, maxIcons = 4, previewCount = 4 }: Citatio
             first.focus();
           }
         }}
-        className="max-h-[var(--radix-popover-content-available-height)] w-[min(22rem,var(--radix-popover-content-available-width))] overflow-y-auto overscroll-contain rounded-xl border-0 bg-popover p-2 shadow-lg! motion-reduce:animate-none"
+        className="z-[70] max-h-[min(55dvh,var(--radix-popover-content-available-height))] w-[min(22rem,var(--radix-popover-content-available-width))] overflow-y-auto overscroll-contain rounded-xl border-0 bg-popover p-2 shadow-lg! motion-reduce:animate-none"
       >
         <ul className="flex flex-col">
           {visible.map((source) => {
@@ -101,7 +105,7 @@ export function CitationRow({ sources, maxIcons = 4, previewCount = 4 }: Citatio
               <>
                 <Favicon source={source} />
                 <span className="min-w-0 flex-1">
-                  <span className="block break-words text-sm font-medium text-text-primary">{source.title}</span>
+                  <span className="block [overflow-wrap:anywhere] text-sm font-medium text-text-primary">{source.title}</span>
                   <span className="block truncate text-xs text-text-secondary">{source.domain}</span>
                 </span>
                 {source.href && <ExternalLink size={14} className="shrink-0 text-text-secondary" aria-hidden />}

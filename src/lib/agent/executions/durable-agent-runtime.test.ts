@@ -115,6 +115,39 @@ function run(
 }
 
 describe("durable Agent runtime bridge", () => {
+  it("replays all 191 source links and a later extension without embedding private excerpts", async () => {
+    const sources = Array.from({ length: 191 }, (_, i) => ({
+      type: "project_file" as const, title: "信号与系统".repeat(30), fileId: String(i),
+      snippet: "private text", metadata: { private: true },
+    }));
+    const appendEvent = vi.fn();
+    const handler = createDurableAgentExecutionHandler({ recordUsage: vi.fn(), run: vi.fn(async () => run(
+      (async function* () {
+        yield { type: "sources_updated" as const, sources };
+        yield { type: "sources_updated" as const, sources: [...sources, { ...sources[0], fileId: "last" }] };
+      })(), "completed")) });
+    await handler({ execution: execution(), signal: new AbortController().signal, saveCheckpoint: vi.fn(), appendEvent });
+    const batches = appendEvent.mock.calls.map(([entry]) => entry).filter(entry => entry.type === "agent_event");
+    expect(batches.length).toBeGreaterThan(2);
+    expect(new Set(batches.map(entry => entry.key)).size).toBe(batches.length);
+    let ids: string[] = [];
+    const snapshots = [];
+    for (const entry of batches) {
+      const json = entry.payload.eventJson;
+      expect(json.length).toBeLessThanOrEqual(18_000);
+      expect(json).not.toContain("private");
+      const event = JSON.parse(json);
+      if (!event.append && ids.length) {
+        snapshots.push(ids);
+        ids = [];
+      }
+      ids.push(...event.sources.map((source: { fileId: string }) => source.fileId));
+    }
+    const all = sources.map(source => source.fileId);
+    expect(snapshots).toEqual([all]);
+    expect(ids).toEqual([...all, "last"]);
+  });
+
   it.each([true, false])("persists only validated Word download fields for replay (valid=%s)", async (valid) => {
     const appendEvent = vi.fn();
     const handler = createDurableAgentExecutionHandler({ recordUsage: vi.fn(), run: vi.fn(async () => run(

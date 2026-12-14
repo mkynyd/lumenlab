@@ -1,9 +1,4 @@
-/**
- * 项目知识库检索
- *
- * MVP：用关键词扫描已解析文件 textContent 的简单匹配；后续替换为 vector-store 检索。
- */
-
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 
 export function extractSearchKeywords(query: string) {
@@ -11,7 +6,7 @@ export function extractSearchKeywords(query: string) {
   const keywords = lower
     .split(/[^\p{L}\p{N}_+-]+/u)
     .map((k) => k.trim())
-    .filter((k) => k.length >= 2);
+    .filter((k) => k.length >= 2 && k.length <= 128);
 
   for (const match of lower.matchAll(/\p{Script=Han}{2,}/gu)) {
     const text = match[0];
@@ -20,7 +15,7 @@ export function extractSearchKeywords(query: string) {
     }
   }
 
-  return [...new Set(keywords)].slice(0, 80);
+  return [...new Set(keywords)].slice(0, 32);
 }
 
 function isBroadProjectMaterialQuery(query: string) {
@@ -28,76 +23,104 @@ function isBroadProjectMaterialQuery(query: string) {
   return /资料|材料|文档|文件|内容|知识点|考点|速记|整理|总结|复习|选中|生成|逻辑图|思维导图|mermaid|flowchart/.test(lower);
 }
 
-function representativeSnippet(text: string) {
-  return text.replace(/\s+/g, " ").trim().slice(0, 1000);
+// 与 getEffectiveFileContent 保持一致。C locale 中 [:space:] 不含全角空格等
+// Unicode 空白，显式采用 String.trim() 的字符集，保留有效正文原始偏移。
+const nonBlank = "[^\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]";
+const effectiveBody = Prisma.sql`CASE
+  WHEN f."enhancementStatus" = 'enhanced' AND f."enhancedContent" ~ ${nonBlank}
+    THEN f."enhancedContent"
+  ELSE f."textContent"
+END`;
+
+interface SearchHit {
+  file: string;
+  fileId: string;
+  snippet: string;
+  score: number;
+}
+
+// AgentLoop 和前奏都在 16,000 字符处截断工具输出。只保留能完整送达的来源。
+function fitSearchResult(query: string, hits: SearchHit[], totalMatched?: number) {
+  const result = {
+    query,
+    hits,
+    totalMatched: totalMatched ?? hits.length,
+    ...(totalMatched === undefined ? { fallback: "representative_project_material" } : {}),
+  };
+  while (hits.length && JSON.stringify(result, null, 2).length > 16_000) {
+    hits.pop();
+    if (totalMatched === undefined) result.totalMatched = hits.length;
+  }
+  return result;
 }
 
 export async function ragSearch(
   userId: string,
   projectId: string,
   query: string,
-  maxResults = 5
+  maxResults = 5,
+  selectedFileIds?: readonly string[]
 ): Promise<Record<string, unknown>> {
+  query = query.slice(0, 1024);
   const keywords = extractSearchKeywords(query);
-  if (keywords.length === 0) {
-    return { hits: [], query };
+  if (!userId || !projectId || !keywords.length) {
+    return { hits: [], query, totalMatched: 0 };
   }
-  const files = await prisma.fileAsset.findMany({
-    where: {
-      userId,
-      projectId,
-      status: { in: ["parsed", "partial"] },
-      textContent: { not: null },
-    },
-    select: { id: true, originalName: true, textContent: true },
-    take: 50,
-  });
-  const results: Array<{ file: string; fileId: string; snippet: string; score: number }> = [];
-  for (const file of files) {
-    if (!file.textContent) continue;
-    const lower = file.textContent.toLowerCase();
-    let score = 0;
-    for (const kw of keywords) {
-      const re = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
-      const matches = lower.match(re);
-      score += matches ? matches.length : 0;
-    }
-    if (score === 0) continue;
-    const idx = lower.indexOf(keywords[0]);
-    const start = Math.max(0, idx - 80);
-    const snippet = file.textContent
-      .slice(start, start + 250)
-      .trim();
-    results.push({
-      file: file.originalName,
-      fileId: file.id,
-      snippet: (start > 0 ? "…" : "") + snippet,
-      score,
-    });
-  }
-  results.sort((a, b) => b.score - a.score);
-  if (results.length === 0 && isBroadProjectMaterialQuery(query)) {
-    const fallbackHits = files
-      .map((file) => ({
-        file: file.originalName,
-        fileId: file.id,
-        snippet: representativeSnippet(file.textContent || ""),
-        score: 0,
-      }))
-      .filter((hit) => hit.snippet.length > 0)
-      .slice(0, maxResults);
+  const limit = Number.isFinite(maxResults)
+    ? Math.min(10, Math.max(1, Math.trunc(maxResults)))
+    : 5;
+  const scope = Prisma.sql`
+    FROM "FileAsset" f
+    JOIN "Project" p ON p.id = f."projectId" AND p."userId" = ${userId}
+    WHERE f."userId" = ${userId} AND f."projectId" = ${projectId}
+      AND f.status IN ('parsed', 'partial', 'parsed_partial')
+      AND (f."textContent" IS NOT NULL OR f."enhancedContent" IS NOT NULL)
+      ${selectedFileIds?.length ? Prisma.sql`AND f.id IN (${Prisma.join(selectedFileIds)})` : Prisma.empty}
+  `;
 
-    return {
-      query,
-      hits: fallbackHits,
-      totalMatched: fallbackHits.length,
-      fallback: "representative_project_material",
-    };
+  // 搜索旧资料也有的解析正文。每个词每份文件只计一次，优先展示少见词
+  // 附近的原文。排序只携带 ID、分数和位置，取前 N 名后才回表截取片段。
+  // OFFSET 0 保留子查询边界，避免 PostgreSQL 将 lower 和 strpos 展开后重复求值。
+  const rows = await prisma.$queryRaw<Array<SearchHit & { total: number }>>(Prisma.sql`
+    WITH matches AS (
+      SELECT docs.id, hit.term, hit.pos
+      FROM (SELECT f.id, lower(${effectiveBody}) AS body ${scope} OFFSET 0) docs
+      CROSS JOIN LATERAL (
+        SELECT term, strpos(docs.body, term) AS pos
+        FROM unnest(ARRAY[${Prisma.join(keywords)}]::text[]) AS terms(term)
+        OFFSET 0
+      ) hit
+    ), weighted AS (
+      SELECT id, pos, length(term)::float8 / count(*) OVER (PARTITION BY term) AS weight
+      FROM matches WHERE pos > 0
+    ), ranked AS (
+      SELECT id, sum(weight) AS score,
+             (array_agg(pos ORDER BY weight DESC, pos))[1] AS anchor,
+             (count(*) OVER ())::int AS total
+      FROM weighted GROUP BY id
+      ORDER BY score DESC, id
+      LIMIT ${limit}
+    )
+    SELECT f."originalName" AS file, f.id AS "fileId", r.score, r.total,
+           substring(${effectiveBody} FROM greatest(1, r.anchor - 80) FOR 400) AS snippet
+    FROM ranked r JOIN "FileAsset" f ON f.id = r.id
+    ORDER BY r.score DESC, r.id
+  `);
+
+  if (!rows.length && isBroadProjectMaterialQuery(query)) {
+    const hits = await prisma.$queryRaw<SearchHit[]>(Prisma.sql`
+      SELECT f."originalName" AS file, f.id AS "fileId",
+             left(${effectiveBody}, 1000) AS snippet, 0 AS score
+      ${scope}
+        AND left(${effectiveBody}, 1000) ~ ${nonBlank}
+      ORDER BY f.id LIMIT ${limit}
+    `);
+    return fitSearchResult(query, hits);
   }
 
-  return {
+  return fitSearchResult(
     query,
-    hits: results.slice(0, maxResults),
-    totalMatched: results.length,
-  };
+    rows.map(({ file, fileId, snippet, score }) => ({ file, fileId, snippet, score })),
+    rows[0]?.total ?? 0
+  );
 }

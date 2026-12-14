@@ -87,7 +87,7 @@ export async function loadProjectKnowledge(
     where: {
       userId,
       projectId,
-      status: { in: ["parsed", "parsed_partial"] },
+      status: { in: ["parsed", "partial", "parsed_partial"] },
       ...(selectedFileIds?.length ? { id: { in: [...selectedFileIds] } } : {}),
     },
     select: { id: true, originalName: true },

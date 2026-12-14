@@ -273,6 +273,51 @@ describe("POST /api/chat", () => {
     });
   });
 
+  it.each(["legacy", "new"])("delivers the same project sources to chat and storage in %s mode", async (mode) => {
+    vi.stubEnv("AGENT_RUNTIME_MODE", mode);
+    try {
+      const sources = Array.from({ length: 191 }, (_, i) => ({
+        fileAssetId: String(i), title: "第" + i + "讲.pdf", snippet: "正文片段" + i,
+      }));
+      mocks.getProviderApiKey.mockResolvedValue("sk-test");
+      mocks.retrieveProjectContext.mockResolvedValueOnce({
+        sources, context: sources.map(s => s.snippet).join("\n"), notice: "仅关键词检索", truncated: true,
+      });
+      mocks.deepseekStream.mockResolvedValue(makeStreamResult({ deltas: [{ content: "复习提纲" }] }));
+      const response = await POST(new NextRequest("http://localhost/api/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "整理全部课件并写报告", projectId: "project-1", model: "deepseek-flash" }),
+      }));
+      const body = await response.text();
+      expect(response.status).toBe(200);
+      expect(body).toContain("sources_updated");
+      expect(body).toContain("第190讲.pdf");
+      const messages = JSON.stringify(mocks.deepseekStream.mock.calls[0][0].messages);
+      expect(messages).toContain("正文片段190");
+      expect(messages).toContain("仅关键词检索");
+      expect(messages).toContain("不能声称已逐页读完");
+      const saved = mocks.messageUpdate.mock.calls.find(([input]) => input.data.sources)?.[0].data.sources;
+      expect(saved).toHaveLength(191);
+      expect(saved[190].fileId).toBe("190");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps a quick action with materialScope none outside the project corpus", async () => {
+    mocks.getProviderApiKey.mockResolvedValue("sk-test");
+    mocks.deepseekStream.mockResolvedValue(makeStreamResult({ deltas: [{ content: "完成" }] }));
+    const response = await POST(new NextRequest("http://localhost/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "写报告", projectId: "project-1", model: "deepseek-flash",
+        isQuickTask: true, materialScope: "none", selectedFileIds: ["other"] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain("sources_updated");
+    expect(mocks.retrieveProjectContext).not.toHaveBeenCalled();
+    expect(mocks.fileFindMany).not.toHaveBeenCalled();
+  });
+
   it("does not retrieve project context or embed query for ordinary project chat", async () => {
     const request = new NextRequest("http://localhost/api/chat", {
       method: "POST",
@@ -422,7 +467,7 @@ describe("POST /api/chat", () => {
       };
       const userMessage = streamRequest.messages.find((m) => m.role === "user");
       expect(userMessage?.content).toContain("项目资料预取结果");
-      expect(userMessage?.content).toContain("当前项目内全部 1 份可读资料");
+      expect(userMessage?.content).toContain("当前项目 1 份，可读 1 份");
       expect(userMessage?.content).toContain("实验一 使用 Nmap");
       const toolNames = (streamRequest.tools ?? []).map(
         (tool) => tool.function?.name ?? tool.name

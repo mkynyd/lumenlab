@@ -23,6 +23,7 @@ import { listArtifacts } from "./artifacts/list";
 import { webSearch } from "./web/search";
 import { webFetch } from "./web/fetch";
 import { ragSearch } from "./knowledge/project-rag";
+import { compactDocumentSearchResult } from "@/lib/knowledge/compact-search";
 import { runKnowledgeOperation } from "@/lib/knowledge/service";
 import { inspectDocumentVisual } from "@/lib/document-intelligence/visual-evidence";
 import { buildArtifact } from "@/lib/artifacts/runtime/build-service";
@@ -1104,16 +1105,26 @@ export function registerBuiltinTools(): void {
     toolRegistry.register(tool);
   }
 
+  const projectScope = (current: string | undefined, requested: unknown) => {
+    if (!current || (requested !== undefined && requested !== current)) {
+      throw new Error("只能读取当前项目的资料");
+    }
+    return current;
+  };
   registerToolHandler("project_files.list", async (ctx, args) => {
     return listProjectFiles(
       ctx.userId,
-      String(args.projectId ?? ctx.projectId ?? "")
+      projectScope(ctx.projectId, args.projectId),
+      ctx.selectedFileIds
     );
   });
   registerToolHandler("project_files.read", async (ctx, args) => {
+    if (ctx.selectedFileIds?.length && !ctx.selectedFileIds.includes(String(args.fileId))) {
+      throw new Error("只能读取选中的资料");
+    }
     return readProjectFile(
       ctx.userId,
-      String(args.projectId ?? ctx.projectId ?? ""),
+      projectScope(ctx.projectId, args.projectId),
       String(args.fileId),
       args.maxChars ? Number(args.maxChars) : 8000,
       args.offset ? Number(args.offset) : 0
@@ -1152,16 +1163,20 @@ export function registerBuiltinTools(): void {
   registerToolHandler("project_rag.search", async (ctx, args) => {
     return ragSearch(
       ctx.userId,
-      String(args.projectId ?? ctx.projectId ?? ""),
+      projectScope(ctx.projectId, args.projectId),
       String(args.query ?? ""),
-      args.maxResults ? Number(args.maxResults) : 5
+      args.maxResults ? Number(args.maxResults) : 5,
+      ctx.selectedFileIds
     );
   });
 
   const knowledgeHandler = (operation: Parameters<typeof runKnowledgeOperation>[0]["request"]["operation"]): ToolHandler =>
     async (ctx, args) => {
       if (!ctx.projectId) throw new Error("请在项目中读取资料");
-      return runKnowledgeOperation({
+      const limit = operation === "document.search"
+        ? Math.min(24, Math.max(1, Math.floor(numberArg(args.limit) ?? 8)))
+        : numberArg(args.limit);
+      const result = await runKnowledgeOperation({
         userId: ctx.userId,
         request: {
           operation,
@@ -1177,7 +1192,7 @@ export function registerBuiltinTools(): void {
           toOrdinal: numberArg(args.toOrdinal),
           maxChars: Math.min(numberArg(args.maxChars) ?? 3000, 3000),
           query: args.query ? String(args.query) : undefined,
-          limit: numberArg(args.limit),
+          limit,
           objectId: args.objectId ? String(args.objectId) : undefined,
           blockId: args.blockId ? String(args.blockId) : undefined,
           ordinal: numberArg(args.ordinal),
@@ -1187,6 +1202,7 @@ export function registerBuiltinTools(): void {
           emptyPage: typeof args.emptyPage === "boolean" ? args.emptyPage : undefined,
         },
       });
+      return operation === "document.search" ? compactDocumentSearchResult(result, limit) : result;
     };
   registerToolHandler("document.toc", knowledgeHandler("document.toc"));
   registerToolHandler("document.read", knowledgeHandler("document.read"));

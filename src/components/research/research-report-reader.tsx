@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Xmark } from "iconoir-react";
+import { CitationIcons, type CitationSource } from "@/components/ui/citation-row";
 import { Button } from "@/components/ui/button";
 import { MarkdownContent } from "@/components/markdown/markdown-content";
 import { ResearchReportEvidencePanel, ResearchCitationCard } from "@/components/research/research-report-evidence-panel";
@@ -47,6 +48,7 @@ function reportOutline(markdown: string): Array<{ level: number; title: string }
  */
 export function ResearchReportReader({
   reportSnapshot,
+  sources,
   evidence,
   claims,
   onClose,
@@ -54,6 +56,7 @@ export function ResearchReportReader({
   exported,
 }: {
   reportSnapshot: ReaderReportSnapshot;
+  sources: CitationSource[];
   evidence: ReaderEvidence[];
   claims: unknown[];
   onClose: () => void;
@@ -75,6 +78,8 @@ export function ResearchReportReader({
   const evidenceById = useMemo(() => new Map(evidence.map((item) => [item.id, item])), [evidence]);
   const markerByEvidenceId = useMemo(() => new Map(evidenceRefs.map((id, index) => [id, `E${index + 1}`])), [evidenceRefs]);
 
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const evidenceToggle = useRef<HTMLButtonElement>(null);
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
   // hover/焦点预览卡：键盘 Tab 到引用时同样可见；触屏（hover: none）不渲染悬浮卡。
   const [hoveredMarker, setHoveredMarker] = useState<{ evidenceId: string; top: number; left: number; placement: "below" | "above" } | null>(null);
@@ -94,6 +99,11 @@ export function ResearchReportReader({
     closeButtonRef.current?.focus();
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        if (evidenceToggle.current?.getAttribute("aria-expanded") === "true") {
+          setEvidenceOpen(false);
+          evidenceToggle.current.focus();
+          return;
+        }
         onCloseRef.current();
         return;
       }
@@ -138,6 +148,7 @@ export function ResearchReportReader({
     const found = citationFromEvent(event);
     if (!found) return;
     event.preventDefault();
+    setEvidenceOpen(true);
     setSelectedEvidenceId(found.evidenceId);
     setHoveredMarker(null);
   }
@@ -206,6 +217,14 @@ export function ResearchReportReader({
         <Button ref={closeButtonRef} type="button" variant="ghost" size="icon-sm" aria-label="关闭阅读器" onClick={onClose}>
           <Xmark width={18} height={18} />
         </Button>
+        {(sources.length > 0 || evidence.length > 0 || claims.length > 0) && (
+          <button type="button" ref={evidenceToggle} aria-expanded={evidenceOpen}
+            aria-label="报告来源与证据" title="报告来源与证据"
+            className="ml-auto inline-flex min-h-10 min-w-10 items-center justify-center rounded-full px-1.5 hover:bg-[var(--color-interaction-hover)] aria-expanded:bg-[var(--color-interaction-hover)]"
+            onClick={() => setEvidenceOpen(open => !open)}>
+            {sources.length ? <CitationIcons sources={sources} /> : <span className="text-xs">证据</span>}
+          </button>
+        )}
         <Button type="button" variant="secondary" size="sm" onClick={onExport}>
           {exported ? <Check width={14} height={14} /> : <Copy width={14} height={14} />}
           {exported ? "已复制 Markdown" : "复制报告 Markdown"}
@@ -220,14 +239,14 @@ export function ResearchReportReader({
           </details>
         ) : null}
 
-        <div className={`grid min-w-0 gap-8 ${outline.length > 0 ? "xl:grid-cols-[15rem_minmax(0,1fr)_19rem]" : "xl:grid-cols-[minmax(0,1fr)_19rem]"}`}>
+        <div className={`grid min-w-0 gap-8 ${outline.length > 0 ? "xl:grid-cols-[15rem_minmax(0,1fr)]" : "grid-cols-1"}`}>
           {outline.length > 0 ? (
             <div className="relative hidden xl:block">
               <div className="sticky top-20 rounded-[var(--radius-lg)] bg-[var(--color-panel)] px-4 py-4 shadow-lg">{outlineNav}</div>
             </div>
           ) : null}
 
-          <article className="relative min-w-0 max-w-full">
+          <article className="relative mx-auto w-full min-w-0 max-w-3xl">
             <h1 className="text-2xl font-semibold leading-9 text-[var(--color-text-primary)]">{title}</h1>
             <div
               ref={containerRef}
@@ -255,7 +274,7 @@ export function ResearchReportReader({
             ) : null}
           </article>
 
-          <div className="min-w-0">
+          {evidenceOpen && <div className="fixed right-3 top-16 z-20 max-h-[min(65dvh,calc(100dvh-5rem))] w-[min(24rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl bg-popover p-4 shadow-lg! [overflow-wrap:anywhere]">
             <ResearchReportEvidencePanel
               claims={claims as never}
               evidence={evidence as never}
@@ -264,7 +283,7 @@ export function ResearchReportReader({
               selectedEvidenceId={selectedEvidenceId}
               onSelectEvidence={setSelectedEvidenceId}
             />
-          </div>
+          </div>}
         </div>
       </div>
     </div>,

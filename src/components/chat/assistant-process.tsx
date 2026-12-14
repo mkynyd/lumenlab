@@ -1,12 +1,11 @@
 "use client";
 
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   ChevronDown,
   ChevronRight,
   CircleDashed,
-  ExternalLink,
   Globe2,
   Loader2,
   X,
@@ -16,6 +15,7 @@ import type {
   AssistantProcessTrace,
 } from "@/lib/agent/assistant-process";
 import { LoadingIndicator } from "@/components/workbench/loading-indicator";
+import { ChatSources } from "./chat-sources";
 import { cn } from "@/lib/utils";
 
 interface AssistantProcessProps {
@@ -23,15 +23,6 @@ interface AssistantProcessProps {
   reasoningContent?: string | null;
   isStreaming: boolean;
   hasResponse: boolean;
-}
-
-function hostOf(url?: string) {
-  if (!url) return "";
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
 }
 
 function elapsedLabel(trace?: AssistantProcessTrace) {
@@ -51,24 +42,11 @@ function ToolIcon({ tool }: { tool: AssistantProcessTool }) {
 }
 
 function ToolRow({ tool }: { tool: AssistantProcessTool }) {
-  const [sourcesOverride, setSourcesOverride] = useState<boolean | null>(null);
   const isSearch = tool.toolId === "web.search";
-  const sources = tool.sources;
-  const sourcesOpen = sourcesOverride ?? (tool.status === "executing" && sources.length > 0);
 
   return (
-    <div
-      className="assistant-process-tool"
-      data-status={tool.status}
-      data-tool={tool.toolId}
-    >
-      <button
-        type="button"
-        className="assistant-process-tool-row"
-        aria-expanded={sources.length > 0 ? sourcesOpen : undefined}
-        disabled={sources.length === 0}
-        onClick={() => setSourcesOverride(!sourcesOpen)}
-      >
+    <div className="assistant-process-tool" data-status={tool.status} data-tool={tool.toolId}>
+      <div className="assistant-process-tool-row">
         <span className="assistant-process-tool-icon">
           {isSearch && tool.status !== "completed" && tool.status !== "failed" ? (
             <Globe2 size={14} aria-hidden />
@@ -80,58 +58,11 @@ function ToolRow({ tool }: { tool: AssistantProcessTool }) {
           {tool.label}
         </span>
         {tool.message && <span className="truncate text-[var(--color-text-tertiary)]">{tool.message}</span>}
-        {sources.length > 0 && (
-          <span className="ml-auto inline-flex items-center gap-1 text-[var(--color-text-tertiary)]">
-            {sources.length} 个来源
-            {sourcesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-          </span>
+        {tool.sources.length > 0 && (
+          <div className="ml-auto shrink-0"><ChatSources sources={tool.sources} /></div>
         )}
-      </button>
-      {tool.error && (
-        <p className="assistant-process-error">{tool.error}</p>
-      )}
-      {sources.length > 0 && (
-        <div className={cn("assistant-process-sources", !sourcesOpen && "is-collapsed")}>
-          <div>
-            {sources.map((source, index) => {
-              const body = (
-                <>
-                  <span className="assistant-process-source-state">
-                    {tool.status === "executing" && index === sources.length - 1 ? (
-                      <Loader2 size={12} className="animate-spin" />
-                    ) : (
-                      <Check size={12} />
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{source.title}</span>
-                  {source.url && <span className="truncate text-[var(--color-text-tertiary)]">{hostOf(source.url)}</span>}
-                  {source.url && <ExternalLink size={11} className="shrink-0" />}
-                </>
-              );
-              return source.url ? (
-                <a
-                  key={`${source.url}-${index}`}
-                  href={source.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="assistant-process-source"
-                  style={{ "--source-delay": `${Math.min(index, 3) * 40}ms` } as CSSProperties}
-                >
-                  {body}
-                </a>
-              ) : (
-                <div
-                  key={`${source.title}-${index}`}
-                  className="assistant-process-source"
-                  style={{ "--source-delay": `${Math.min(index, 3) * 40}ms` } as CSSProperties}
-                >
-                  {body}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      </div>
+      {tool.error && <p className="assistant-process-error">{tool.error}</p>}
     </div>
   );
 }
