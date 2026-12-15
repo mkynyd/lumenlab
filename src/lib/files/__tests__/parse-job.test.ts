@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { parseFileContent, parseFileAsset, rewriteAssetReferences } from "../parse-job";
+import { callTaskModel } from "@/lib/task-runtime/model-call";
+import { parseFileContent, parseFileAsset, rewriteAssetReferences, runParseStages } from "../parse-job";
 import * as storage from "@/lib/storage/object-storage";
 import * as providerAccess from "@/lib/data/provider-access";
 import * as mineru from "@/lib/parse/mineru";
@@ -9,6 +10,7 @@ import * as embedding from "@/lib/rag/embedding";
 import { prisma } from "@/lib/db";
 
 vi.mock("@/lib/storage/object-storage");
+vi.mock("@/lib/task-runtime/model-call", () => ({ callTaskModel: vi.fn() }));
 vi.mock("@/lib/data/provider-access");
 vi.mock("@/lib/parse/mineru");
 vi.mock("@/lib/rag/vector-store");
@@ -285,6 +287,87 @@ describe("parseFileAsset", () => {
   embedded: 0,
 });
     vi.mocked(projectIndex.refreshProjectIndex).mockResolvedValue("project index");
+  });
+
+
+  it("saves project image text to search chunks and page 1 under the uploader", async () => {
+    const { default: sharp } = await import("sharp");
+    const png = await sharp(Buffer.from('<svg width="256" height="128"><path d="M0 0L220 120" stroke="black" stroke-width="6"/></svg>')).png().toBuffer();
+    vi.mocked(storage.readStoredObject).mockResolvedValue(png);
+    vi.mocked(prisma.fileAsset.findFirst).mockResolvedValue({
+      id: "f1", userId: "u1", projectId: "p1", originalName: "notes.png", mimeType: "image/png",
+      processingMetadata: { mediaReady: true }, storageProvider: "local", storagePath: "notes.png",
+    } as never);
+    vi.mocked(callTaskModel).mockResolvedValue({ text: "手写初值 $x(0)$", costMicros: 888 });
+    await parseFileAsset({ userId: "u1", fileId: "f1" });
+    expect(prisma.fileAsset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "f1", userId: "u1" } }));
+    expect(callTaskModel).toHaveBeenCalledWith(expect.objectContaining({
+      ctx: { userId: "u1", projectId: "p1" }, role: "vision", maxOutputTokens: 1000,
+    }));
+    expect(prisma.documentPage.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      pageNumber: 1, metadata: expect.objectContaining({ rawText: expect.stringContaining("手写初值") }),
+    }) });
+    expect(vectorStore.createDocumentChunks).toHaveBeenCalledWith(expect.objectContaining({
+      textContent: expect.stringContaining("手写初值"), blocks: [expect.objectContaining({ pageNumber: 1 })],
+    }));
+    vi.mocked(callTaskModel).mockRejectedValue(new Error("quota"));
+    vi.mocked(prisma.fileAsset.findFirst).mockResolvedValue({
+      id: "f1", userId: "u1", projectId: "p1", originalName: "notes.png", mimeType: "image/png",
+      processingMetadata: { parseRunId: "previous" }, textContent: "已有正文",
+    } as never);
+    vi.mocked(prisma.fileAsset.update).mockClear();
+    await parseFileAsset({ userId: "u1", fileId: "f1" });
+    expect(vi.mocked(prisma.fileAsset.update).mock.calls.some(([args]) => "textContent" in args.data)).toBe(false);
+    expect(vectorStore.createDocumentChunks).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send non-project images to a model", async () => {
+    vi.mocked(prisma.fileAsset.findFirst).mockResolvedValue({
+      id: "f1", userId: "u1", projectId: null, originalName: "private.png", mimeType: "image/png",
+    } as never);
+    await parseFileAsset({ userId: "u1", fileId: "f1" });
+    expect(callTaskModel).not.toHaveBeenCalled();
+    expect(storage.readStoredObject).not.toHaveBeenCalled();
+  });
+
+  it("does not reset an ongoing manual reparse", async () => {
+    vi.mocked(prisma.fileAsset.findFirst).mockResolvedValueOnce({
+      id: "f1", status: "parsing", processingMetadata: { parseRunId: "active" }, textContent: "previous",
+    } as never);
+    const res = await parseFileAsset({ userId: "u1", fileId: "f1" });
+    expect(res).toMatchObject({ status: "parsing", hasTextContent: true });
+    expect(prisma.fileParseJob.upsert).not.toHaveBeenCalled();
+  });
+
+  it("never replaces resources or retries a write after losing the pinned version", async () => {
+    vi.mocked(mineru.parseFileWithMinerU).mockResolvedValue({
+      content: "# text\n\n![img](pic.png)",
+      assets: [{ relativePath: "pic.png", mimeType: "image/png", buffer: Buffer.alloc(32) }],
+      metadata: { parser: "mineru-pipeline", taskId: "task", parsedAt: new Date().toISOString() },
+    });
+    vi.mocked(storage.deleteStoredObject).mockResolvedValue(undefined);
+    let lost = false;
+    vi.mocked(prisma.fileAsset.update).mockImplementation(({ where, data }) => {
+      if ("textContent" in data) {
+        expect(where).toMatchObject({
+          id: "f1", userId: "u1", projectId: "p1", contentFingerprint: "sha256:v1:previous",
+          processingMetadata: { path: ["parseRunId"], equals: expect.any(String) },
+        });
+        expect(data.processingMetadata).toMatchObject({ correctedAt: null });
+        lost = true;
+        vi.mocked(prisma.fileAsset.findUnique).mockResolvedValue(null);
+        throw Object.assign(new Error("superseded"), { code: "P2025" });
+      }
+      return Promise.resolve({}) as never;
+    });
+    await runParseStages({ fileAssetId: "f1", userId: "u1", jobId: "j", stage: "pending", attempt: 0 }, vi.fn());
+    expect(lost).toBe(true);
+    expect(prisma.fileAssetResource.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.fileAssetResource.createMany).not.toHaveBeenCalled();
+    expect(storage.deleteStoredObject).toHaveBeenCalledOnce();
+    expect(prisma.documentParseRun.updateMany).toHaveBeenCalledOnce();
+    expect(vectorStore.createDocumentChunks).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.fileAsset.update).mock.calls.some(([args]) => args.data.status === "failed")).toBe(false);
   });
 
   it("rewrites image references after persisting assets", async () => {

@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { getEffectiveFileContent } from "@/lib/files/content-fingerprint";
 import { safeTextPrefix } from "@/lib/text-boundary";
-import { loadPageExcerpts, samplePageExcerpts } from "./page-excerpts";
+import { loadPageExcerpts, samplePageExcerpts, snapshotReviewSources, type ReviewSource } from "./page-excerpts";
 
 interface PrefetchFile {
   id: string;
@@ -34,6 +34,7 @@ export type PrefetchProjectMaterialResult =
       excerptFileCount: number;
       unreadFileCount: number;
       usedFileIds: string[];
+      reviewSources?: ReviewSource[];
       readableFileCount: number;
       totalCandidateFileCount: number;
       selectedOnly: boolean;
@@ -207,6 +208,7 @@ export async function prefetchProjectMaterialForQuickTask(
     status: "ok",
     context: header(cards.length, excerptFileCount, totalCandidateFileCount - cards.length) + snippets.join("") + footer,
     sources,
+    ...(byFile.size && { reviewSources: snapshotReviewSources(parsed, sources.map(s => s.fileAssetId), byFile) }),
     usedFileIds: sources.map((source) => source.fileAssetId),
     excerptFileCount,
     unreadFileCount: totalCandidateFileCount - sources.length,

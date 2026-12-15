@@ -53,6 +53,7 @@ export async function loadPageExcerpts(input: {
         AND f.status IN ('parsed', 'partial', 'parsed_partial')
         AND r."userId" = f."userId" AND r.status IN ('completed','partial')
         AND f."processingMetadata"->>'parseRunId' = r.id
+        AND f."processingMetadata"->>'correctedAt' IS NULL
         AND NOT (f."enhancementStatus" = 'enhanced' AND coalesce(f."enhancedContent",'') ~ ${nonBlank})
         AND p."pageNumber" > 0 AND jsonb_typeof(p.metadata->'rawText') = 'string'
         AND (p.metadata->>'rawText') ~ ${nonBlank}
@@ -121,4 +122,20 @@ export function samplePageExcerpts(pages: readonly PageExcerpt[], budget: number
     if (text) parts.push(page.label + text);
   }
   return { body: parts.join("\n"), truncated };
+}
+
+/** Server only. Carry identifiers through the current run, never the page bodies. */
+export type ReviewSource = { id: string; originalName: string; parseRunId: string };
+
+export function snapshotReviewSources(
+  files: readonly (PageFile & { originalName: string })[],
+  usedIds: readonly string[],
+  pages: ReadonlyMap<string, PageExcerpt[]>,
+): ReviewSource[] {
+  const used = new Set(usedIds);
+  return files.flatMap(({ id, originalName, processingMetadata: meta }) => {
+    if (!used.has(id) || !pages.get(id)?.length || !meta || typeof meta !== "object" ||
+        !("parseRunId" in meta) || typeof meta.parseRunId !== "string" || !meta.parseRunId) return [];
+    return [{ id, originalName, parseRunId: meta.parseRunId }];
+  });
 }

@@ -763,3 +763,23 @@ async function readText(stream: ProviderRound["events"]) {
   }
   return text;
 }
+
+it("publishes and persists the same revised text without leaking the unreviewed draft", async () => {
+  const initialRound = providerRound({ rawContent: "错误初稿", toolCalls: [] });
+  const onModelEvent = vi.fn();
+  const reviewDraft = vi.fn(async (draft: string) => {
+    expect(draft).toBe("错误初稿");
+    expect(onModelEvent).not.toHaveBeenCalled();
+    return "核对后的正文";
+  });
+  const result = await runAgentLoop({
+    provider: {} as ProviderAdapter, initialRound, model: "m", thinkingEnabled: false, reasoningEffort: "low",
+    activeTools: [], messages: initialRound.requestMessages,
+    context: { userId: "u", conversationId: "c", sessionApprovals: new Map(), reviewDraft },
+    signal: new AbortController().signal, toolRunner: { run: vi.fn() }, emit: () => {},
+    audit: async () => {}, onModelEvent,
+  });
+  expect(onModelEvent.mock.calls).toEqual([[{ type: "text_delta", text: "核对后的正文" }]]);
+  expect(await readText(result.finalRound.events)).toBe("核对后的正文");
+  expect(result.finalRound.getRawContent()).toBe("核对后的正文");
+});

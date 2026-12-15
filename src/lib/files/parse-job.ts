@@ -19,6 +19,8 @@ import {
   type StorageProvider,
 } from "@/lib/storage/object-storage";
 import type { ParsedImageAsset } from "@/lib/parse/mineru-result";
+import { supplementProjectVisual } from "@/lib/document-intelligence/project-visual";
+import { localProjectPdf } from "@/lib/document-intelligence/project-visual-source";
 import { DocumentPipeline } from "@/lib/document-pipeline/pipeline";
 import type { PipelineResult } from "@/lib/document-pipeline/pipeline";
 import type { ParseInput } from "@/lib/document-pipeline/types";
@@ -42,36 +44,72 @@ export async function runParseStages(
   };
 
   const parseRunId = crypto.randomUUID();
-  await updateStage(file.id, "uploading", {
-    parseStartedAt: new Date().toISOString(),
-    parseRunId,
-  });
+  // Claim exactly the version that was read. A later run or manual correction
+  // supersedes this one, including late progress, failure and retry writes.
+  const identity = {
+    id: file.id, userId: ctx.userId, projectId: file.projectId,
+    storageProvider: file.storageProvider, storagePath: file.storagePath,
+  };
+  const startedAt = new Date().toISOString();
+  try {
+    await updateStage({ ...identity, updatedAt: file.updatedAt, contentFingerprint: file.contentFingerprint }, "uploading", {
+      parseStartedAt: startedAt, parseRunId,
+    });
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  let current: Prisma.FileAssetWhereUniqueInput & { id: string } = {
+    ...identity, contentFingerprint: file.contentFingerprint,
+    processingMetadata: { path: ["parseRunId"], equals: parseRunId },
+  };
+  const isCurrent = async () => !!await prisma.fileAsset.findUnique({ where: current, select: { id: true } });
   await startDocumentParseRun({
     id: parseRunId,
     fileAssetId: file.id,
     userId: ctx.userId,
   });
 
+  let staged: StoredFileAsset[] = [];
   try {
     // Stage: read_file
     attempt("read_file");
 
     // Stage: parse_layout
     attempt("parse_layout");
-    const result = await runDocumentPipelineForFile(file, ctx.userId);
+    const result = await runDocumentPipelineForFile(file, ctx.userId, {
+      current, projectId: file.projectId, attempt: ctx.attempt, isCurrent,
+    });
+    if (!await isCurrent()) {
+      await failDocumentParseRun({ id: parseRunId, errorMessage: "解析版本已更新" });
+      return;
+    }
+    if (result.metadata.visualRead?.partial && file.textContent?.trim()
+        && (!result.metadata.visualRead.transcribed || freshMetadata(file.processingMetadata).visualRead)) {
+      // A failed re-read must not wipe the previous pages, resources or index.
+      await failDocumentParseRun({ id: parseRunId, errorMessage: "图像转写不完整，已保留原解析" });
+      await updateStage(current, "complete", {
+        parseStartedAt: freshMetadata(file.processingMetadata).parseStartedAt ?? null,
+        parser: freshMetadata(file.processingMetadata).parser ?? "previous",
+        parseRunId: freshMetadata(file.processingMetadata).parseRunId ?? null,
+        parseWarnings: result.metadata.parseWarnings,
+      });
+      return;
+    }
 
     // Stage: store_assets
     attempt("store_assets");
-    const storedAssets = result.assets.length > 0
-      ? await persistFileAssets(file.id, ctx.userId, result.assets)
+    staged = result.assets.length > 0
+      ? await storeFileAssets({ fileAssetId: file.id, userId: ctx.userId, assets: result.assets })
       : [];
 
     // Stage: rewrite_refs
     attempt("rewrite_refs");
-    const resourceUrlMap = new Map(storedAssets.map((s) => [s.relativePath, s.resourceUrl]));
+    const resourceUrlMap = new Map(staged.map((s) => [s.relativePath, s.resourceUrl]));
     const content = rewriteAssetReferences(result.content, resourceUrlMap);
 
     // Stage: render metadata already done by pipeline; build index metadata.
+    await updateStage(current, "writing");
     const indexMetadata = await generateFileIndexMetadata({
       userId: ctx.userId,
       filename: file.originalName,
@@ -81,30 +119,37 @@ export async function runParseStages(
     const completedMetadata = {
       ...result.metadata,
       ...indexMetadata,
+      parseRunId,
+      correctedAt: null,
       parsingStage: "complete",
       parsingStageLabel: PARSING_STAGES.complete,
     };
 
-    await updateStage(file.id, "writing", completedMetadata);
-
     const currentFingerprint = computeContentFingerprint(content);
-    await prisma.fileAsset.update({
-      where: { id: file.id },
-      data: {
-        textContent: content,
-        contentFingerprint: currentFingerprint,
-        status: result.status,
-        enhancementStatus: file.enhancedContent ? "stale" : "none",
-        processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), completedMetadata),
-      },
+    const metadata = mergeMetadata(await readProcessingMetadata(file.id), completedMetadata);
+    const removed = await prisma.$transaction(async tx => {
+      await tx.fileAsset.update({
+        where: current,
+        data: {
+          textContent: content,
+          contentFingerprint: currentFingerprint,
+          status: result.status,
+          enhancementStatus: file.enhancedContent ? "stale" : "none",
+          processingMetadata: metadata,
+        },
+      });
+      return replaceResources(tx, file.id, staged);
     });
+    staged = [];
+    current = { ...current, contentFingerprint: currentFingerprint };
+    await discardResources(removed);
     await persistDocumentStructure({
       parseRunId,
       fileAssetId: file.id,
       userId: ctx.userId,
       blocks: result.structureBlocks ?? result.blocks,
       metadata: result.metadata,
-      status: result.status === "parsed" ? "completed" : "partial",
+      status: result.metadata.visualRead?.partial ? "partial" : "completed",
     });
     // Stage: chunk_index
     attempt("chunk_index");
@@ -118,6 +163,7 @@ export async function runParseStages(
       ])
     );
 
+    if (!await isCurrent()) return;
     let chunksCreated = false;
     try {
       await createDocumentChunks({
@@ -132,7 +178,7 @@ export async function runParseStages(
       chunksCreated = true;
     } catch {
       await prisma.fileAsset.update({
-        where: { id: file.id },
+        where: current,
         data: {
           processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), {
             ...result.metadata,
@@ -142,7 +188,7 @@ export async function runParseStages(
       });
     }
 
-    if (chunksCreated) {
+    if (chunksCreated && await isCurrent()) {
       const bailianKey = await getBailianKey(ctx.userId);
       let embeddingStatus: "missing" | "complete" | "partial" = "missing";
       if (bailianKey) {
@@ -164,7 +210,7 @@ export async function runParseStages(
       // 向量索引状态写入文件元数据,前端可提示"检索索引不完整",
       // 避免 embedding 缺失时向量检索静默降级而用户无感知。
       await prisma.fileAsset.update({
-        where: { id: file.id },
+        where: current,
         data: {
           processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), {
             embeddingStatus,
@@ -180,9 +226,12 @@ export async function runParseStages(
       }).catch(() => {});
     }
   } catch (error) {
+    await discardResources(staged);
     const message = error instanceof Error ? error.message : String(error);
-    await prisma.fileAsset.update({
-      where: { id: file.id },
+    await failDocumentParseRun({ id: parseRunId, errorMessage: message });
+    if (!await isCurrent()) return;
+    const failed = await prisma.fileAsset.update({
+      where: current,
       data: {
         status: "failed",
         processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), {
@@ -191,9 +240,11 @@ export async function runParseStages(
           failedAt: new Date().toISOString(),
         }),
       },
+    }).catch(writeError => {
+      if (!isMissing(writeError)) throw writeError;
+      return null;
     });
-    await failDocumentParseRun({ id: parseRunId, errorMessage: message });
-    throw error;
+    if (failed) throw error;
   }
 }
 
@@ -229,16 +280,20 @@ function freshMetadata(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function isMissing(error: unknown) {
+  return !!error && typeof error === "object" && "code" in error && error.code === "P2025";
+}
+
 async function updateStage(
-  fileAssetId: string,
+  where: Prisma.FileAssetWhereUniqueInput & { id: string },
   stage: keyof typeof PARSING_STAGES,
   extra: Record<string, unknown> = {}
 ) {
   // Always merge against the latest row. Using the stale upload snapshot here
   // is what previously dropped parseReport and later stage metadata.
-  const latest = freshMetadata(await readProcessingMetadata(fileAssetId));
+  const latest = freshMetadata(await readProcessingMetadata(where.id));
   await prisma.fileAsset.update({
-    where: { id: fileAssetId },
+    where,
     data: {
       status: stage === "complete" ? "parsed" : "parsing",
       processingMetadata: mergeMetadata(latest, {
@@ -371,43 +426,28 @@ async function runDocumentPipelineForFile(
     storagePath: string;
     processingMetadata: unknown;
   },
-  userId: string
+  userId: string,
+  project?: { projectId: string | null; attempt: number; current: Prisma.FileAssetWhereUniqueInput & { id: string }; isCurrent: () => Promise<boolean> }
 ): Promise<PipelineResult> {
-  // 任务 05：图片不走文档解析（独立图片 OCR 已删除）。遗留队列中的图片
-  // 任务在此短路为就绪，避免进入 pipeline 后被当作不支持类型报错。
-  if (file.mimeType?.startsWith("image/")) {
-    await prisma.fileAsset.update({
-      where: { id: file.id },
-      data: {
-        status: "parsed",
-        processingMetadata: {
-          parsingStage: "complete",
-          parsingStageLabel: "图片已就绪",
-          mediaReady: true,
-          parser: "direct-image",
-        },
-      },
-    });
-    return {
-      content: "",
-      status: "parsed",
-      metadata: {
-        parser: "direct-image",
-        pipelineVersion: "direct-image",
-        sourceKind: "image",
-        assetCount: 0,
-        parseStartedAt: new Date().toISOString(),
-        parseCompletedAt: new Date().toISOString(),
-        parseWarnings: [],
-      },
-      blocks: [],
-      assets: [],
-    };
-  }
-  const data = await readStoredObject({
+  const read = () => readStoredObject({
     provider: file.storageProvider as StorageProvider,
     key: file.storagePath,
   });
+  const scope = project?.projectId ? {
+    projectId: project.projectId, attempt: project.attempt, isCurrent: project.isCurrent, userId, fileId: file.id,
+  } : undefined;
+  if (file.mimeType?.startsWith("image/")) {
+    const image: PipelineResult = {
+      content: "", status: "parsed", blocks: [], assets: [],
+      metadata: {
+        parser: "direct-image", pipelineVersion: "direct-image", sourceKind: "image",
+        pageCount: 1, assetCount: 0, parseStartedAt: new Date().toISOString(),
+        parseCompletedAt: new Date().toISOString(), parseWarnings: [],
+      },
+    };
+    return scope ? supplementProjectVisual(image, scope, read) : image;
+  }
+  const data = await read();
 
   const input: ParseInput = {
     userId,
@@ -420,22 +460,40 @@ async function runDocumentPipelineForFile(
     },
   };
 
-  await updateStage(file.id, "model", { parser: "document-pipeline" });
+  if (project) await updateStage(project.current, "model", { parser: "document-pipeline" });
+  let progressWrites = Promise.resolve();
 
   const pipeline = new DocumentPipeline();
-  return pipeline.run(input, (stage, progress) => {
+  const result = await pipeline.run(input, (stage, progress) => {
     const normalizedStage =
       stage === "running" || stage === "converting"
         ? "model"
         : stage === "complete" || stage === "done"
           ? "complete"
           : stage;
-    if (normalizedStage in PARSING_STAGES) {
-      void updateStage(file.id, normalizedStage as keyof typeof PARSING_STAGES, {
+    if (project && normalizedStage !== "complete" && normalizedStage in PARSING_STAGES) {
+      progressWrites = progressWrites.then(() => updateStage(project.current, normalizedStage as keyof typeof PARSING_STAGES, {
         ...(progress ? { current: progress.current, total: progress.total } : {}),
-      });
+      })).catch(() => {});
     }
+  }).finally(() => progressWrites).catch(async error => {
+    if (!scope || !(file.mimeType === "application/pdf" || /\.pdf$/i.test(file.originalName))) throw error;
+    return localProjectPdf(data).catch(() => { throw error; });
   });
+  if (scope && result.metadata.sourceKind === "pdf" && !result.metadata.pageCount
+      && result.blocks.every(block => block.type === "image" || block.type === "page-break")) {
+    // Cloud extraction can succeed with only image links and no page layout.
+    // Keep those resources and use the source PDF for physical page identity.
+    const local = await localProjectPdf(data).catch(() => null);
+    if (local) {
+      result.metadata.pageCount = local.metadata.pageCount;
+      result.structureBlocks = local.blocks;
+      result.blocks = [...result.blocks, ...local.blocks];
+      result.content = [result.content, local.content].filter(Boolean).join("\n\n");
+      result.metadata.parseWarnings.push("云解析无页结构，使用本地 PDF 页码");
+    }
+  }
+  return scope ? supplementProjectVisual(result, scope, async () => data) : result;
 }
 
 export async function parseFileContent(options: {
@@ -458,52 +516,28 @@ export async function parseFileContent(options: {
   };
 }
 
-async function persistFileAssets(
+async function replaceResources(
+  tx: Prisma.TransactionClient,
   fileAssetId: string,
-  userId: string,
-  assets: { id: string; relativePath: string; mimeType: string; buffer: Buffer }[]
+  stored: Awaited<ReturnType<typeof storeFileAssets>>,
 ) {
-  if (assets.length === 0) return [];
-
-  const oldResources = await prisma.fileAssetResource.findMany({
-    where: { fileAssetId },
-    select: { id: true, storageProvider: true, storagePath: true },
+  if (!stored.length) return [];
+  const old = await tx.fileAssetResource.findMany({
+    where: { fileAssetId }, select: { storageProvider: true, storagePath: true },
   });
-  if (oldResources.length > 0) {
-    await Promise.all(
-      oldResources.map((r) =>
-        deleteStoredObject({
-          provider: r.storageProvider as StorageProvider,
-          key: r.storagePath,
-        }).catch(() => {})
-      )
-    );
-    await prisma.fileAssetResource.deleteMany({ where: { fileAssetId } });
-  }
-
-  const stored = await storeFileAssets({
-    userId,
-    fileAssetId,
-    assets: assets.map((a) => ({
-      relativePath: a.relativePath,
-      mimeType: a.mimeType,
-      buffer: a.buffer,
+  if (old.length) await tx.fileAssetResource.deleteMany({ where: { fileAssetId } });
+  await tx.fileAssetResource.createMany({
+    data: stored.map(({ id, relativePath, mimeType, size, storageProvider, storagePath }) => ({
+      id, fileAssetId, relativePath, mimeType, size, storageProvider, storagePath,
     })),
   });
+  return old;
+}
 
-  await prisma.fileAssetResource.createMany({
-    data: stored.map((asset) => ({
-      id: asset.id,
-      fileAssetId,
-      relativePath: asset.relativePath,
-      mimeType: asset.mimeType,
-      size: asset.size,
-      storageProvider: asset.storageProvider,
-      storagePath: asset.storagePath,
-    })),
-  });
-
-  return stored;
+async function discardResources(resources: { storageProvider: string; storagePath: string }[]) {
+  await Promise.all(resources.map(r => deleteStoredObject({
+    provider: r.storageProvider as StorageProvider, key: r.storagePath,
+  }).catch(() => {})));
 }
 
 export async function parseFileAsset(input: {
@@ -517,6 +551,11 @@ export async function parseFileAsset(input: {
     throw new Error("文件不存在");
   }
 
+  // A manual request must not reset an in-flight job and its OCR budget.
+  if (file.status === "parsing" && freshMetadata(file.processingMetadata).parseRunId) {
+    return { fileId: file.id, projectId: file.projectId, status: file.status,
+      metadata: file.processingMetadata, hasTextContent: !!file.textContent?.trim() };
+  }
   // Ensure a job exists and run it.
   const job = await prisma.fileParseJob.upsert({
     where: { fileAssetId: file.id },
@@ -547,6 +586,7 @@ export async function parseFileAsset(input: {
     projectId: updated?.projectId,
     status: updated?.status,
     metadata: updated?.processingMetadata,
+    hasTextContent: !!updated?.textContent?.trim(),
   };
 }
 

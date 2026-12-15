@@ -24,20 +24,8 @@ export async function POST(
   if (!file) {
     return NextResponse.json({ error: "文件不存在" }, { status: 404 });
   }
-  // 任务 05：图片不重走解析——保存即就绪；前端应展示查看/重新上传入口。
-  if (file.mimeType.startsWith("image/")) {
-    await prisma.fileAsset.update({
-      where: { id: file.id },
-      data: {
-        status: "parsed",
-        processingMetadata: {
-          parsingStage: "complete",
-          parsingStageLabel: "图片已就绪",
-          mediaReady: true,
-          parser: "direct-image",
-        },
-      },
-    });
+  // Standalone attachments remain direct media. Project images can retry OCR.
+  if (!file.projectId && file.mimeType.startsWith("image/")) {
     return NextResponse.json({
       file: {
         id: file.id,
@@ -59,7 +47,7 @@ export async function POST(
       file: {
         id: file.id,
         status: result.status,
-        hasTextContent: true,
+        hasTextContent: result.hasTextContent,
         parser: typeof metadata.parser === "string" ? metadata.parser : null,
         truncated:
           "truncated" in metadata

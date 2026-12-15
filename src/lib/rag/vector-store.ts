@@ -26,7 +26,7 @@ import {
 } from "@/lib/cache/rag-file-select-cache";
 import { buildChunksFromBlocks } from "@/lib/document-pipeline/chunk-builder";
 import { getEffectiveFileContent } from "@/lib/files/content-fingerprint";
-import { loadPageExcerpts, samplePageExcerpts } from "./page-excerpts";
+import { loadPageExcerpts, samplePageExcerpts, snapshotReviewSources, type ReviewSource } from "./page-excerpts";
 import { safeTextPrefix } from "@/lib/text-boundary";
 import type { DocumentBlock } from "@/lib/document-pipeline/types";
 
@@ -125,6 +125,7 @@ export interface RetrievedProjectContext {
   context: string;
   notice: string | null;
   usedFileIds: string[];
+  reviewSources?: ReviewSource[];
   truncated: boolean;
   debug: ContextRetrievalDebug;
   sources: Array<{
@@ -1180,6 +1181,7 @@ export async function retrieveProjectContext(
   }
   return {
     ...packed,
+    ...(pages.size && { reviewSources: snapshotReviewSources(filesToSample, packed.usedFileIds, pages) }),
     notice: packed.context ? degradationNotice : "未找到可用于回答的项目资料。",
     debug: debugPayload({
       strategy,

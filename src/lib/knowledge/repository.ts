@@ -22,14 +22,19 @@ export async function loadKnowledgeIndex(
 ): Promise<KnowledgeIndex | null> {
   const file = await prisma.fileAsset.findFirst({
     where: { id: input.fileAssetId, userId: input.userId },
-    select: { id: true, projectId: true },
+    select: { id: true, projectId: true, processingMetadata: true },
   });
   if (!file) return null;
+  const metadata = asRecord(file.processingMetadata);
+  if (metadata.correctedAt) return null;
+  const current = typeof metadata.parseRunId === "string" ? metadata.parseRunId : undefined;
+  if (input.parseRunId && current && input.parseRunId !== current) return null;
 
   const run = await prisma.documentParseRun.findFirst({
-    where: input.parseRunId
-      ? { id: input.parseRunId, fileAssetId: input.fileAssetId, userId: input.userId }
-      : { fileAssetId: input.fileAssetId, userId: input.userId, status: { in: ["completed", "partial"] } },
+    where: {
+      id: input.parseRunId ?? current, fileAssetId: input.fileAssetId,
+      userId: input.userId, status: { in: ["completed", "partial"] },
+    },
     orderBy: input.parseRunId ? undefined : { startedAt: "desc" },
     select: { id: true, fileAssetId: true, status: true },
   });

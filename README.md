@@ -166,10 +166,16 @@ Agent 事件以 `event: agent` 行的形式注入到 `/api/chat` 的 SSE 流。
 - SSE 流式输出，Markdown / KaTeX / Mermaid / 代码高亮实时渲染。
 - 集中式 API Key 管理：用户不需要自行申请 Key，由管理员通过注册码体系统一配置。
 
+### 学期复习与资料核对
+
+- 基于多份项目课件整理复习资料时，系统从实际提供的资料中提取章节线索。生成后再按本轮文件及解析版本读取原页，定位错名、缺页、跨页拼接和漏章。只有能定位原文且通过独立复核的局部修订会写入对话或发布的 Word、Markdown、PDF。用户要求原样导出时跳过改稿。
+- 核对有上下文、时间与额度限制，无法保证每条结论正确。来源默认在对话底部折叠，按要求才逐节标注。视觉补读和审校通过任务模型路由与用量账本计量。
+- 历史项目可用 `npx tsx scripts/backfill-document-structure.ts --preview --limit 20` 预演补建页与对象。指定 `--project-id` 或 `--file-id` 缩小范围。确认预演结果后以 `--apply --batch NAME --limit 20` 执行，以 `--rollback --batch NAME --limit 20` 回退同批未变动版本。对旧摘要 PDF 启用 `--verify-legacy-pdf` 还需 Linux、bubblewrap 和 pdftotext。保留源文件、原正文、分块与向量，页结构不完整时保留缺口。
+
 ### 文档解析与转换
 
 - 项目资料上传支持 PDF、Office/WPS/iWork 文档、图片、文本和代码文件，单次最多 50 个文件，单文件 50MB。
-- 项目 PDF（上限 200MB）和 Office/WPS/iWork 文档走 MinerU 转 Markdown 并保存图片资源；文本和代码本地解析。上传的图片不再单独 OCR，标记为 `direct-image` 后作为原始资源直通所选模型。
+- 项目 PDF（上限 200MB）和 Office/WPS/iWork 文档走 MinerU 转 Markdown 并保存图片资源；文本和代码本地解析。项目图片保留原图，并在额度和资源允许时尝试文字转写。扫描 PDF 与部分课件嵌图也可按页补读，转写结果标为需核对。
 - 独立 `/tools` 文档转换继续使用 MinerU Precision，将 PDF 转为含公式、表格和图片的 Markdown。
 - 在线预览完整渲染结果，下载含 Markdown、图片目录、样式 PDF 和 DOCX 的 ZIP 包，并可保存到项目资料。
 

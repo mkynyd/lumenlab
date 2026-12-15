@@ -2,6 +2,7 @@ import { buildQwenResponsesBody, normalizeResponsesStream, ResponsesStreamAccumu
 import { streamResponses } from "@/lib/agent/providers/responses/transport";
 import { getProviderApiKey } from "@/lib/data/provider-access";
 import { resolveResponsesBaseUrl } from "@/lib/models/endpoints";
+import { enforceModelBudget } from "@/lib/models/budget-service";
 import { estimateCostMicros } from "@/lib/models/pricing";
 import { calculateCredits } from "@/lib/tokens/credits";
 import {
@@ -34,13 +35,14 @@ const reviewTextFormat: ResponsesRequestBody["text"] = {
 };
 
 export async function callTaskModel(input: {
-  ctx: ToolExecutionContext;
+  ctx: Pick<ToolExecutionContext, "userId" | "projectId" | "agentExecutionId"> & { conversationId?: string };
   step: Pick<NodeExecutionContext, "binding" | "signal" | "budgetMicros"> & { runId?: string; node: { nodeKey: string } };
   system: string;
   prompt: string;
   maxOutputTokens: number;
   role: "sub_agent" | "verifier" | "vision";
   images?: ServerFileAttachment[];
+  reviewFormat?: ResponsesRequestBody["text"];
 }) {
   const { ctx, step, system, prompt, maxOutputTokens, role } = input;
   const binding = step.binding;
@@ -60,6 +62,9 @@ export async function callTaskModel(input: {
   });
   if (!estimate || estimate.costMicros > step.budgetMicros) throw new Error("任务额度不足以发起模型请求");
 
+  step.signal.throwIfAborted();
+  const decision = await enforceModelBudget({ userId: ctx.userId, estimatedMicros: estimate.costMicros, now: at });
+  if (decision?.allowed === false) throw new Error("模型预算不足");
   const quota = await checkQuotaForRequest(ctx.userId, calculateCredits(binding.logicalModelId, {
     inputCacheHitTokens: 0, inputCacheMissTokens: inputTokenBound, outputTokens: maxOutputTokens,
   }, { requestStartedAt: at }));
@@ -92,7 +97,7 @@ export async function callTaskModel(input: {
         thinkingEnabled: false,
         reasoningEffort: "low",
       }),
-      ...(role === "verifier" ? { text: reviewTextFormat } : {}),
+      ...(role === "verifier" ? { text: input.reviewFormat ?? reviewTextFormat } : {}),
     },
   });
 

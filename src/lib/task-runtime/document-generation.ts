@@ -6,6 +6,8 @@ import type { ToolExecutionContext } from "@/lib/agent/tool-executor";
 import { prisma } from "@/lib/db";
 import { recordCoverage } from "@/lib/knowledge/ledger";
 import { loadKnowledgeIndex } from "@/lib/knowledge/repository";
+import { auditReview } from "@/lib/rag/review-evidence";
+import { rereadReviewPages, verificationRules } from "@/lib/rag/semester-review";
 import { modelForTask } from "@/lib/models/task-routing";
 import { readStoredObject, uploadObjectBuffer, type StoredObjectRef } from "@/lib/storage/object-storage";
 import { assertProjectOwned } from "@/lib/tools/shared/sanitize";
@@ -305,6 +307,17 @@ export async function composeDocument(ctx: ToolExecutionContext, input: Document
         };
       } else {
         evidence = await evidenceFor({ ...ctx, signal: step.signal }, sources);
+      }
+      // Re-open pinned primary pages for the reviewer and repair step. A
+      // generated window digest alone cannot validate a quotation or page.
+      if (draft && ctx.projectId && /复习|考点|期末|备考|知识点|study guide|exam review/i.test(request)) {
+        const pages = await rereadReviewPages({ userId: ctx.userId, projectId: ctx.projectId },
+          sources.map(({ id, name, parseRunId }) => ({ id, originalName: name, parseRunId })));
+        if (pages.length) {
+          const audit = auditReview(draft, pages);
+          const supplements = [verificationRules, ...audit.issues.slice(0, 10), audit.evidence].join("\n");
+          evidence.text += "\n核对线索与原页节选（仅覆盖部分页）\n" + supplements;
+        }
       }
       if (key === "review" || key === "review-repair") {
         if (!draft) return { result: { pass: false, issues: ["初稿未完整生成"] } };

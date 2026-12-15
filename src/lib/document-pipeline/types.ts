@@ -99,6 +99,7 @@ export interface ParsingMetadata {
   pageCount?: number;
   strategy?: string;
   parseReport?: ParseQualityReport;
+  visualRead?: { candidates: number; attempted: number; transcribed: number; partial: boolean };
 }
 
 export interface DocumentParser {

@@ -56,6 +56,7 @@ describe("project file route resources", () => {
       mimeType: "text/markdown",
       size: 1024,
       status: "parsed",
+      processingMetadata: { parseRunId: "before-edit" },
       textContent: "![电路](pics/circuit.png)",
       enhancedContent: null,
       enhancementStatus: "none",
@@ -123,6 +124,8 @@ describe("project file route resources", () => {
         contentFingerprint: expect.stringMatching(/^sha256:v1:[a-f0-9]{64}$/),
         processingMetadata: expect.objectContaining({
           summary: "修订后的 OCR 正文",
+          parseRunId: null,
+          correctedAt: expect.any(String),
         }),
       }),
     });

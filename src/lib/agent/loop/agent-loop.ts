@@ -36,6 +36,7 @@ export interface AgentLoopInput {
     webSearchActive?: boolean;
     runId?: string;
     agentExecutionId?: string;
+    reviewDraft?: (draft: string, signal: AbortSignal) => Promise<string>;
     sessionApprovals: Map<string, ApprovalScope>;
   };
   signal: AbortSignal;
@@ -82,6 +83,45 @@ export interface AgentLoopResult {
 }
 
 export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
+  const review = input.context.reviewDraft;
+  if (!review) return driveAgentLoop(input);
+
+  // Only the final, UI-parsed text can be reviewed. Keep reasoning, usage and
+  // tool progress live. Never forward a draft that differs from saved history.
+  const result = await driveAgentLoop({
+    ...input,
+    onModelEvent(event) {
+      if (event.type !== "text_delta") input.onModelEvent?.(event);
+    },
+  });
+  if (result.status === "cancelled" || input.signal.aborted) return result;
+  const round = result.finalRound;
+  const events: ProviderStreamEvent[] = [];
+  const reader = round.events.getReader();
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.type === "text_delta") text += value.text;
+      else events.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const draft = sanitizeModelText(text);
+  const answer = result.status === "completed" && !round.getTruncationReason?.()
+    ? await review(draft, input.signal) : draft;
+  if (answer && !input.signal.aborted) {
+    const delta = { type: "text_delta", text: answer } as const;
+    const usage = events.findIndex(event => event.type === "usage");
+    events.splice(usage < 0 ? events.length : usage, 0, delta);
+    input.onModelEvent?.(delta);
+  }
+  return { ...result, finalRound: { ...round, events: replay(events), getRawContent: () => answer } };
+}
+
+async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
   const allowedToolNames = new Set(input.activeTools.map((tool) => tool.toolId));
   const preludeKeys = new Set(
     (input.preAttemptedCalls ?? []).map(

@@ -72,6 +72,8 @@ import {
   executePlannedToolCalls,
   type PlannedToolCall,
 } from "@/lib/agent/orchestrator";
+import type { ReviewSource } from "@/lib/rag/page-excerpts";
+import { createSemesterReview } from "@/lib/rag/semester-review";
 import { prefetchProjectMaterialForQuickTask } from "@/lib/rag/project-material-prefetch";
 import { skillRegistry } from "@/lib/agent/skill-registry";
 import { toolRegistry } from "@/lib/agent/tool-registry";
@@ -417,6 +419,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
 
   let systemPrompt = "";
 
+  let reviewSources: ReviewSource[] = [];
   let retrievedContext = "";
   let contextNotice: string | null = null;
   let retrievalSources: AgentSource[] = [];
@@ -438,6 +441,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     if (prefetch.status !== "ok") {
       throw new AgentRuntimeError(400, prefetch.message);
     }
+    reviewSources = prefetch.reviewSources ?? [];
     quickTaskMaterialContext = prefetch.context;
     quickTaskMaterialSources = prefetch.sources.map((source) => ({
       type: "project_file" as const,
@@ -517,6 +521,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
           }
         },
       });
+      reviewSources = retrieval.reviewSources ?? [];
       retrievedContext = retrieval.context;
       contextNotice = [
         retrieval.notice,
@@ -680,6 +685,11 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   }
 
   // 任务 05：附件不再触发强制路由；modelLock 只读兼容旧会话，新会话不写锁。
+  const semesterReview = project && reviewSources.length ? createSemesterReview({
+    userId, projectId: project.id, conversationId: conversation.id, agentExecutionId: input.durable?.executionId,
+  }, [message, hiddenPrompt].filter(Boolean).join("\n"), reviewSources) : undefined;
+  if (semesterReview) systemPrompt += "\n\n" + semesterReview.checklist;
+
   const modelRoute = routeModel(conversation, effectiveAttachments, {
     requestedModel: model,
   });
@@ -1297,6 +1307,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
               webSearchActive,
               runId,
               agentExecutionId: input.durable?.executionId,
+              ...(semesterReview && { reviewDraft: semesterReview.reviewDraft }),
               sessionApprovals,
             },
             signal: input.signal,

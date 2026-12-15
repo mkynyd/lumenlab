@@ -163,6 +163,8 @@ export async function PATCH(
           ...correctedIndexMetadata,
           // 手工修订后的内容已经是当前格式，写新版本号避免展示层再当旧格式还原一次
           pipelineVersion: PIPELINE_VERSION,
+          // The edited transcript has no physical page map. Do not reuse the old OCR pages.
+          parseRunId: null,
           correctedAt: new Date().toISOString(),
         },
       }),

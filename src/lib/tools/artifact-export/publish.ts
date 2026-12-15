@@ -12,9 +12,14 @@ export async function publishArtifact(ctx: ToolExecutionContext, input: {
   format: ArtifactDownloadFormat;
 }) {
   const title = input.title.trim();
-  const content = input.content.trim();
+  let content = input.content.trim();
   if (!title || !content) throw new Error("文件需要标题和正文");
   if (title.length > 150 || content.length > 300_000) throw new Error("文件标题或正文超限");
+  if (ctx.reviewDraft && ctx.signal && ["docx", "markdown", "pdf"].includes(input.format)) {
+    content = await ctx.reviewDraft(content, ctx.signal);
+    ctx.signal.throwIfAborted();
+    if (!content.trim() || content.length > 300_000) throw new Error("复核后的正文长度无效");
+  }
   const body = await renderArtifactFile(content, title, input.format, ctx.signal);
   if (!body.length) throw new Error("未生成文件");
   ctx.signal?.throwIfAborted();

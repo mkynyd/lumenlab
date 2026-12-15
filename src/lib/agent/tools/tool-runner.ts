@@ -35,6 +35,7 @@ export interface ToolInvocationRequest {
     webSearchActive?: boolean;
     runId?: string;
     agentExecutionId?: string;
+    reviewDraft?: (draft: string, signal: AbortSignal) => Promise<string>;
     signal?: AbortSignal;
     sessionApprovals: Map<string, ApprovalScope>;
   };
@@ -258,6 +259,7 @@ export function createToolRunner(dependencies: ToolRunnerDependencies): ToolRunn
             selectedFileIds: request.context.selectedFileIds,
             ...(request.context.agentExecutionId ? { agentExecutionId: request.context.agentExecutionId } : {}),
             toolExecutionId: execution.id,
+            ...(tool.toolId === "artifact.publish" && request.context.reviewDraft && { reviewDraft: request.context.reviewDraft }),
             signal: executeSignal,
           },
           request.call.arguments

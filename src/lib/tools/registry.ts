@@ -149,6 +149,7 @@ const TOOLS: ToolMetadata[] = [
   },
   {
     toolId: "artifact.publish",
+    timeoutMs: 180_000,
     name: "生成下载文件",
     description: "根据用户要求直接交付一份完整的文件，并返回真实文件名与下载链接。每次调用发布一个文件。用 Markdown 写完整正文；Excel 用带表头的 GFM 表格（每表一个工作表，上一标题作为工作表名），PPT 用二级标题分主题、简短列表写每页正文。",
     inputSchema: {
