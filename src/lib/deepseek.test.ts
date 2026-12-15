@@ -63,7 +63,7 @@ describe("non-streaming Responses calls", () => {
       Accept: "application/json",
     });
     expect(JSON.parse(String(init?.body))).toEqual({
-      model: "deepseek-v4.1-flash-1017",
+      model: "deepseek-v4.1-flash-1214",
       input: [{ role: "user", content: [{ type: "input_text", text: "生成标题" }] }],
       instructions: "系统提示",
       max_output_tokens: 128,
@@ -133,7 +133,7 @@ describe("non-streaming Responses calls", () => {
     });
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(body).toMatchObject({
-      model: "deepseek-v4.1-flash-1017",
+      model: "deepseek-v4.1-flash-1214",
       max_output_tokens: 512,
       reasoning: { effort: "max" },
       tools: [{ type: "function", name: "web_usearch", parameters: { type: "object" } }],

@@ -1,7 +1,9 @@
+import { prisma } from "@/lib/db";
+import { parseAgentCheckpoint } from "./agent-execution-store";
 import { parseDurableAgentEvent } from "./event-codec";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const mediaMocks = vi.hoisted(() => ({
   loadExecutionAttachmentRefs: vi.fn().mockResolvedValue([]),
@@ -441,6 +443,7 @@ describe("durable Agent runtime bridge", () => {
   });
 
   it("carries approval-round usage into the final durable usage record", async () => {
+    vi.spyOn(prisma.modelUsageRecord, "groupBy").mockResolvedValueOnce([]);
     const waitingRun = vi.fn(async () =>
       run(
         (async function* () {
@@ -947,5 +950,64 @@ describe("durable Agent runtime bridge", () => {
         usage: { promptTokens: 8, completionTokens: 2, totalTokens: 10 },
       },
     });
+  });
+});
+
+describe("durable deployment identity", () => {
+  const wire = "deepseek-v4.1-flash-1017";
+  const now = "2026-12-10T01:23:45.000Z";
+  function legacy(): AgentCheckpoint {
+    const old = checkpoint();
+    return { ...old, model: { provider: "bailian", name: "deepseek-flash" },
+      request: { ...old.request!, model: "deepseek-flash" } };
+  }
+  async function resume(current: AgentCheckpoint) {
+    const recordUsage = vi.fn();
+    const handlerRun = vi.fn<(input: AgentRunInput) => Promise<AgentRun>>(async () => run(
+      (async function* () { yield { type: "text_delta" as const, text: "完成" }; })(), "completed"));
+    const handler = createDurableAgentExecutionHandler({ recordUsage, run: handlerRun });
+    const result = await handler({ execution: { ...execution(current), attempt: 2 },
+      signal: new AbortController().signal, saveCheckpoint: vi.fn(), appendEvent: vi.fn() });
+    return { result, input: handlerRun.mock.calls[0][0], recordUsage };
+  }
+
+  it("round-trips only revision metadata and restores an identical wire ID on retry", async () => {
+    const initial = buildInitialAgentCheckpoint({
+      user: { id: "user-1" }, conversation: {}, prompt: { message: "test", attachments: [] },
+      model: { requestedModel: "deepseek-flash", thinkingEnabled: true, reasoningEffort: "high" },
+      capabilities: { webSearchActive: false, skillOff: false, selectedFileIds: [], isQuickTask: false },
+      signal: new AbortController().signal,
+    });
+    expect(initial.frozenModel?.wireId).toBe("deepseek-v4.1-flash-1214");
+    const frozenModel = { wireId: wire, createdAt: now };
+    const saved = parseAgentCheckpoint(JSON.parse(JSON.stringify({ ...initial, frozenModel })));
+    const { input, result, recordUsage } = await resume(saved);
+    expect(input.model.binding).toMatchObject({
+      providerId: "bailian", logicalModelId: "deepseek-flash", modelRevision: wire,
+      providerModelId: wire, endpointId: `bailian:${wire}`, createdAt: now,
+    });
+    expect(result).toMatchObject({ kind: "completed", checkpoint: { frozenModel } });
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ providerModelId: wire }));
+    expect(() => parseAgentCheckpoint({ ...saved, frozenModel: { ...frozenModel, privateKey: "x" } })).toThrow();
+  });
+
+  it("recovers only an unambiguous authorized main-call deployment from a legacy checkpoint", async () => {
+    const query = vi.spyOn(prisma.modelUsageRecord, "groupBy");
+    for (const ids of [[wire], [], [wire, "deepseek-v4.1-flash-1214"], ["deepseek-v4.1-flash-7777"]]) {
+      query.mockResolvedValueOnce(ids.map(providerModelId => ({ providerModelId })) as never);
+      const { input } = await resume(legacy());
+      expect(input.model.binding?.providerModelId).toBe(ids.length === 1 && ids[0] === wire ? wire : undefined);
+    }
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      userId: "user-1", agentExecutionId: "run-1", messageId: "message-assistant",
+      logicalModelId: "deepseek-flash", provider: "bailian", callRole: "main",
+    }) }));
+  });
+
+  it("does not silently route invalid stored identities", () => {
+    const prior = legacy();
+    const frozenModel = { wireId: wire, createdAt: now };
+    expect(() => upgradeAgentCheckpoint({ ...prior, frozenModel, model: { ...prior.model, provider: "deepseek" } })).toThrow();
+    expect(() => upgradeAgentCheckpoint({ ...prior, frozenModel: { ...frozenModel, wireId: "qwen3.8-flash" } })).toThrow();
   });
 });

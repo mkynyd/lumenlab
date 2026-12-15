@@ -328,8 +328,9 @@ describe("buildQwenResponsesBody", () => {
     expect(unknown.reasoning).toEqual({ effort: "max" });
 
     const deepseek = buildQwenResponsesBody(
-      baseInput({ model: "deepseek-v4.1-flash-1017", thinkingEnabled: true, reasoningEffort: "max" })
+      baseInput({ model: "deepseek-v4.1-flash-1214", thinkingEnabled: true, reasoningEffort: "max" })
     );
+    expect(deepseek.model).toBe("deepseek-v4.1-flash-1214");
     expect(deepseek.reasoning).toEqual({ effort: "max" });
 
     const kimi = buildQwenResponsesBody(
@@ -339,6 +340,12 @@ describe("buildQwenResponsesBody", () => {
 
     expect(def).not.toHaveProperty("previous_response_id");
     expect(def.store).toBe(false);
+  });
+
+  it("preserves an already bound 1017 wire model and its reasoning effort", () => {
+    const model = "deepseek-v4.1-flash-1017";
+    const body = buildQwenResponsesBody(baseInput({ model, thinkingEnabled: true, reasoningEffort: "max" }));
+    expect(body).toMatchObject({ model, reasoning: { effort: "max" } });
   });
 
   it("rejects Qwen video before sending an undocumented wire item", () => {

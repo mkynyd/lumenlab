@@ -1,3 +1,5 @@
+import { hasPriorBailianRevision, isBailianRevision } from "@/lib/agent/adapters/bailian-revision";
+import { createModelBinding } from "@/lib/models/affinity";
 import { safeTextPrefix } from "@/lib/text-boundary";
 import { readArtifactDownload } from "@/lib/artifacts/download";
 import { permitsIntelligentUI } from "@/lib/chat/intelligent-ui/authoring";
@@ -19,6 +21,7 @@ import { sanitizeModelText } from "@/lib/agent/tool-call-parser";
 import type { DeepSeekMessage } from "@/lib/deepseek";
 import {
   activeModelForStoredModel,
+  getModelCatalogEntry,
   providerForChatModel,
   type CatalogModelId,
 } from "@/lib/chat/model-catalog";
@@ -71,8 +74,19 @@ export function buildInitialAgentCheckpoint(
   const activeModel = activeModelForStoredModel(
     input.model.requestedModel as CatalogModelId
   );
+  const entry = getModelCatalogEntry(activeModel);
+  const binding = input.model.binding;
+  if (!entry || (binding && (binding.logicalModelId !== activeModel ||
+    binding.providerId !== entry.provider || binding.serviceTier !== "standard" ||
+    !isBailianRevision(activeModel, binding.providerModelId)))) {
+    throw new Error("Invalid durable model binding");
+  }
   return {
     version: 2,
+    frozenModel: {
+      wireId: binding?.providerModelId ?? entry.wireId,
+      createdAt: binding?.createdAt ?? new Date().toISOString(),
+    },
     items: [
       {
         type: "message",
@@ -138,6 +152,10 @@ export function upgradeAgentCheckpoint(
 ): AgentCheckpointV2 {
   const storedModel = checkpoint.request?.model ?? checkpoint.model.name;
   const activeModel = activeModelForStoredModel(storedModel as CatalogModelId);
+  if (checkpoint.frozenModel && (
+    checkpoint.model.provider !== "bailian" || checkpoint.model.name !== activeModel ||
+    !isBailianRevision(activeModel, checkpoint.frozenModel.wireId)
+  )) throw new Error("Invalid frozen model in execution checkpoint");
   let items: AgentCheckpointItem[] =
     checkpoint.version === 2
       ? checkpoint.items
@@ -178,6 +196,7 @@ export function upgradeAgentCheckpoint(
     version: 2,
     items,
     round: checkpoint.round,
+    ...(checkpoint.frozenModel ? { frozenModel: checkpoint.frozenModel } : {}),
     model: {
       provider: providerForModel(activeModel),
       name: activeModel,
@@ -228,6 +247,45 @@ async function resolveCheckpointAttachments(
   return attachments;
 }
 
+/** Old checkpoints only stored the logical ID. Scope evidence to this exact
+ * assistant turn; a previous conversation turn never pins a new request. */
+async function previousRevision(execution: AgentExecutionRecord) {
+  const checkpoint = execution.checkpoint;
+  if (!checkpoint || !execution.assistantMessageId || checkpoint.model.provider !== "bailian" ||
+      checkpoint.model.name !== checkpoint.request?.model || !hasPriorBailianRevision(checkpoint.model.name)) return;
+  const rows = await prisma.modelUsageRecord.groupBy({
+    by: ["providerModelId"],
+    where: {
+      userId: execution.userId, agentExecutionId: execution.id,
+      messageId: execution.assistantMessageId, callRole: "main", status: "completed",
+      provider: checkpoint.model.provider, logicalModelId: checkpoint.model.name,
+      serviceTier: "standard",
+    },
+    orderBy: { providerModelId: "asc" },
+    take: 2,
+  });
+  if (rows.length !== 1 || !isBailianRevision(checkpoint.model.name, rows[0].providerModelId)) return;
+  return { wireId: rows[0].providerModelId, createdAt: execution.createdAt.toISOString() };
+}
+
+function resumedBinding(checkpoint: AgentCheckpoint, executionId: string) {
+  const frozen = checkpoint.frozenModel;
+  const request = checkpoint.request;
+  if (!frozen || !request) return;
+  if (checkpoint.model.provider !== "bailian" || checkpoint.model.name !== request.model ||
+      !isBailianRevision(request.model, frozen.wireId)) throw new Error("Invalid frozen model");
+  return {
+    ...createModelBinding({
+      logicalModelId: request.model, affinityScopeId: `run:${executionId}`,
+      thinkingEnabled: request.thinkingEnabled, reasoningEffort: request.reasoningEffort,
+    }),
+    providerModelId: frozen.wireId,
+    endpointId: `bailian:${frozen.wireId}`,
+    modelRevision: frozen.wireId,
+    createdAt: frozen.createdAt,
+  };
+}
+
 async function runInputFromExecution(
   execution: AgentExecutionRecord,
   signal: AbortSignal
@@ -260,6 +318,7 @@ async function runInputFromExecution(
     },
     model: {
       requestedModel: request.model,
+      ...(checkpoint.frozenModel ? { binding: resumedBinding(checkpoint, execution.id) } : {}),
       thinkingEnabled: request.thinkingEnabled,
       reasoningEffort: request.reasoningEffort,
     },
@@ -278,6 +337,7 @@ async function runInputFromExecution(
     },
     durable: {
       executionId: execution.id,
+      requestStartedAt: execution.createdAt,
       attempt: execution.attempt,
       userMessageId: execution.userMessageId,
       assistantMessageId: execution.assistantMessageId,
@@ -612,6 +672,10 @@ async function persistCompletedUsage(
       // 退役模型升级后不能把费用记到未实际调用的模型上。
       model: checkpoint.model.name ?? checkpoint.request?.model ?? checkpoint.model.name,
       provider: checkpoint.model.provider,
+      ...(checkpoint.frozenModel ? {
+        modelBinding: resumedBinding(checkpoint, execution.id),
+        providerModelId: checkpoint.frozenModel.wireId,
+      } : {}),
       inputCacheHitTokens: usage.promptCacheHitTokens ?? 0,
       inputCacheMissTokens: Math.max(
         usage.promptCacheMissTokens ?? 0,
@@ -841,7 +905,7 @@ export function createDurableAgentExecutionHandler(input: {
   const loadToolSnapshot = input.loadToolSnapshot ?? loadDurableToolSnapshot;
 
   return async (context) => {
-    const storedCheckpoint = context.execution.checkpoint;
+    let storedCheckpoint = context.execution.checkpoint;
     if (!storedCheckpoint?.request) {
       return {
         kind: "failed",
@@ -856,9 +920,13 @@ export function createDurableAgentExecutionHandler(input: {
     if (storedCheckpoint.request.executionKind === "research") {
       return researchHandler(context);
     }
+    if (!storedCheckpoint.frozenModel) {
+      const frozenModel = await previousRevision(context.execution);
+      if (frozenModel) storedCheckpoint = { ...storedCheckpoint, frozenModel };
+    }
     if (storedCheckpoint.output) {
       await persistCompletedUsage(
-        context.execution,
+        { ...context.execution, checkpoint: storedCheckpoint },
         storedCheckpoint.output.usage,
         recordUsage
       );
@@ -867,7 +935,7 @@ export function createDurableAgentExecutionHandler(input: {
     }
 
     let checkpoint = upgradeAgentCheckpoint(storedCheckpoint);
-    if (JSON.stringify(checkpoint) !== JSON.stringify(storedCheckpoint)) {
+    if (JSON.stringify(checkpoint) !== JSON.stringify(context.execution.checkpoint)) {
       await context.saveCheckpoint(checkpoint);
     }
     const runInput = await runInputFromExecution(

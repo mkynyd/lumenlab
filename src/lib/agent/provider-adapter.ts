@@ -38,6 +38,8 @@ export interface AdapterStreamResult {
 }
 
 export interface AdapterStreamParams {
+  /** One complete DOCX tool payload, never inherited by ordinary chat. */
+  directWord?: boolean;
   model: string;
   messages: DeepSeekMessage[];
   thinkingEnabled: boolean;
@@ -105,9 +107,11 @@ export function createProviderRound(
     events: normalizeProviderEventStream(result.stream),
     requestMessages,
     getUsage: result.getUsage,
+    getTruncationReason: result.getTruncationReason,
     getRawContent: result.getRawContent,
     getRawReasoning: result.getRawReasoning,
     getToolCalls: () => {
+      if (result.getTruncationReason?.()) return [];
       const nativeCalls: NormalizedToolCall[] = result.getToolCalls().map((call) => ({
         ...call,
         name: normalizeNativeName(call.name),

@@ -1,4 +1,5 @@
 import { getModelCatalogEntry, type ServiceTier } from "@/lib/chat/model-catalog";
+import type { ModelBinding } from "./affinity";
 import { estimateCostMicros } from "@/lib/models/pricing";
 
 export type UsageSource = "actual" | "estimated" | "partial" | "unknown";
@@ -32,15 +33,20 @@ export function buildModelUsageLedgerRecord(input: ModelUsageLedgerInput) {
   const entry = getModelCatalogEntry(input.model);
   const provider = input.provider as "volcengine" | "bailian" | "deepseek" | "minimax";
   // 历史账单 provider 可能与当前目录供应商不同；此时不能拿新 wire ID 去匹配旧价格。
+  const candidate = input.modelBinding as Partial<ModelBinding> | null;
+  const binding = candidate?.providerId === provider && candidate.logicalModelId === input.model &&
+    typeof candidate.providerModelId === "string" && candidate.providerModelId.trim() &&
+    (!input.providerModelId || input.providerModelId === candidate.providerModelId) ? candidate : undefined;
+  const serviceTier = input.serviceTier ?? binding?.serviceTier ?? "standard";
   const priceProviderModelId =
-    input.providerModelId ??
+    input.providerModelId ?? binding?.providerModelId ??
     (entry?.provider === provider ? entry.wireId : undefined);
   const providerModelId = priceProviderModelId ?? input.model;
   const cost = estimateCostMicros({
     providerId: provider,
     logicalModelId: input.model,
     ...(priceProviderModelId ? { providerModelId: priceProviderModelId } : {}),
-    serviceTier: input.serviceTier ?? "standard",
+    serviceTier,
     at: input.at ?? new Date(),
     usage: {
       uncachedInputTokens: input.uncachedInputTokens,
@@ -60,8 +66,8 @@ export function buildModelUsageLedgerRecord(input: ModelUsageLedgerInput) {
     provider: input.provider,
     logicalModelId: input.model,
     providerModelId,
-    endpointId: entry ? `${entry.provider}:${entry.wireId}` : null,
-    serviceTier: input.serviceTier ?? "standard",
+    endpointId: priceProviderModelId ? `${provider}:${priceProviderModelId}` : null,
+    serviceTier,
     pricingVersion: cost?.price.pricingVersion ?? "unknown",
     currency: "CNY",
     uncachedInputTokens: input.uncachedInputTokens,

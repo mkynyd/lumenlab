@@ -9,6 +9,46 @@ const table = (quote: string, n = "1") =>
 | 判别 $|x|$ | 讲义.pdf | ${n} | ${quote} |`;
 
 describe("auditReview", () => {
+  it("checks consecutive annotated page groups as one citation per file", () => {
+    const result = auditReview(
+      "出处：《讲义.pdf》第2页（概述）、第4—5页（例）、第6页；附表.pptx 第1、3页(甲,乙)，第7页",
+      [...[2, 4, 5, 6].map(n => page("讲义.pdf", n)), ...[1, 3, 7].map(n => page("附表.pptx", n))],
+    );
+    expect(result.checkedReferences).toBe(2);
+    expect(result.issues).toEqual([]);
+    for (const n of [2, 4, 5, 6]) expect(result.evidence).toContain(`《讲义.pdf》第${n}页`);
+    for (const n of [1, 3, 7]) expect(result.evidence).toContain(`《附表.pptx》第${n}页`);
+  });
+
+  it("reports a later missing page only for its own file, including bare filenames", () => {
+    const result = auditReview(
+      "来源：讲义.pdf 第2页（概述）、第4—5页（例）、第6页, 附表.pdf 第5页、第8页",
+      [page("讲义.pdf", 2), page("讲义.pdf", 4), page("讲义.pdf", 6), page("附表.pdf", 5)],
+    );
+    expect(result.checkedReferences).toBe(2);
+    expect(result.issues).toEqual([
+      expect.stringContaining("《讲义.pdf》第5页"), expect.stringContaining("《附表.pdf》第8页"),
+    ]);
+  });
+
+  it("stops at prose, quote text and the next file, even if the next title starts with a page", () => {
+    const result = auditReview([
+      "出处：《讲义.pdf》第2页（概述）、第4页，原句：“详见第12页、第13页”。",
+      "参见《讲义.pdf》第2页。第99页另有说明。",
+      "出处：讲义.pdf 第2页、第9页.pdf 第1页",
+      "参考《讲义.pdf》第2页（原文提到第80页），第99页另有说明。",
+    ].join("\n"), [page("讲义.pdf", 2), page("讲义.pdf", 4, "详见第12页、第13页"), page("第9页.pdf", 1)]);
+    expect(result.checkedReferences).toBe(5);
+    expect(result.checkedQuotes).toBe(1);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("rejects oversized later ranges and does not scan beyond the citation window", () => {
+    const pages = [page("讲义.pdf")];
+    expect(auditReview("出处：讲义.pdf 第1页、第2—999999页", pages).issues.join()).toContain("未标有效页码");
+    expect(auditReview("出处：讲义.pdf 第1页（" + "长".repeat(500) + "）、第9页", pages).issues).toEqual([]);
+  });
+
   it("checks mixed lists and ranges against physical pages, not just the largest page number", () => {
     const result = auditReview("出处：讲义.pdf 第1、3—5页；《例2-1.pptx》第 1 页；解答.docx", [
       ...[1, 3, 5].map(n => page("讲义.pdf", n)), page("解答.docx"),

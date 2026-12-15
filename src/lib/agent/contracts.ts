@@ -57,6 +57,8 @@ export interface AgentRunInput {
   };
   durable?: {
     executionId: string;
+    /** Original request time, including across queue delays and retries. */
+    requestStartedAt?: Date;
     /** 执行尝试序号；同一执行的每次领取递增，用于逐次入账幂等键。 */
     attempt?: number;
     /** 恢复执行前已逐次入账的信用点，用于消息级汇总。 */

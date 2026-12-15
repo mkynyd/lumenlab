@@ -43,18 +43,34 @@ function references(line: string, quoteTable: boolean): Reference[] {
   for (const hit of body.matchAll(fileEnd)) {
     const end = hit.index + hit[0].length;
     const part = body.slice(start, end);
-    const suffix = body.slice(end, end + 180).replace(/^[》*`】\s,，:：]+/u, "");
+    const tail = body.slice(end, end + 180);
+    const suffix = tail.replace(/^[》*`】\s,，:：]+/u, "");
     const label = pageLabel.exec(suffix);
+    const labels = label ? [label[1]] : [];
+    let after = suffix.slice(label?.[0].length ?? 0);
+    // Only consume adjacent page groups, never scan ahead through prose or a quote.
+    // Keep one reference per file and the existing bounds on the combined list.
+    while (label && after) {
+      const note = /^\s*(?:（[^（）《》]*）|\([^()《》]*\))/u.exec(after);
+      if (note && note[0].search(fileEnd) < 0) after = after.slice(note[0].length);
+      const separator = /^\s*[、，,；;]\s*/u.exec(after);
+      if (!separator) break;
+      const next = pageLabel.exec(after.slice(separator[0].length));
+      if (!next) break;
+      const rest = after.slice(separator[0].length + next[0].length);
+      if (!/^(?:$|[、，,；;。！!？?（(：:*`]|原句|原文)/u.test(rest.trimStart())) break;
+      labels.push(next[1]);
+      after = rest;
+    }
     const quoted = part.lastIndexOf("《");
     const name = clean(quoted < 0 ? part : part.slice(quoted));
     if (source || (quoted >= 0 && label)) {
-      const after = suffix.slice(label?.[0].length ?? 0);
       const quote = /^[\s，,：:]*原(?:句|文)[：:]?\s*[“「"]([^”」"]+)[”」"]/u.exec(after)?.[1];
-      refs.push({ name, label: label?.[1] ?? "", quote });
+      refs.push({ name, label: labels.join("、"), quote });
     }
     // Advance over the page list first, since it may itself contain separators.
-    const offset = label ? end + body.slice(end, end + 180).indexOf(label[0]) + label[0].length : end;
-    const separator = /[；;、，]/u.exec(body.slice(offset, offset + 180));
+    const offset = label ? end + tail.length - after.length : end;
+    const separator = /[；;、，,]/u.exec(body.slice(offset, offset + 180));
     start = separator ? offset + separator.index + 1 : end;
   }
   return refs;

@@ -1,3 +1,4 @@
+import { createModelBinding } from "@/lib/models/affinity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BailianQwenAdapter } from "./bailian-qwen-adapter";
 import { collect, mockSse, params, image } from "./responses-test-helpers";
@@ -100,3 +101,35 @@ function mockNativeSse(events: unknown[] = [
   });
   return { urls, bodies, fetchMock };
 }
+
+describe("frozen Bailian revisions", () => {
+  const wire = "deepseek-v4.1-flash-1017";
+  const binding = {
+    ...createModelBinding({ logicalModelId: "deepseek-flash", affinityScopeId: "run:old", thinkingEnabled: true, reasoningEffort: "high" }),
+    providerModelId: wire, modelRevision: wire, endpointId: `bailian:${wire}`,
+  };
+  const initial = { ...params, model: "deepseek-flash", activeTools: [] };
+
+  it("pins the first and subsequent tool rounds while fresh calls use the current revision", async () => {
+    const { requests } = mockSse();
+    const adapter = new BailianQwenAdapter("test", "https://workspace.example", binding);
+    await collect((await adapter.startRound(initial)).events);
+    await collect((await adapter.continueRound({
+      ...initial, toolCalls: [], toolResults: [], rawContent: "继续",
+    })).events);
+    await collect((await new BailianQwenAdapter("test", "https://workspace.example").startRound(initial)).events);
+    expect(requests.map(r => r.body.model)).toEqual([wire, wire, "deepseek-v4.1-flash-1214"]);
+  });
+
+  it("rejects mismatched provider, logical model and unknown deployments before transport", async () => {
+    const { fetchMock } = mockSse();
+    for (const change of [
+      { providerId: "deepseek" as const }, { logicalModelId: "qwen3.8-flash" },
+      { providerModelId: "deepseek-v4.1-flash-7777" }, { providerModelId: "qwen3.8-flash" },
+    ]) {
+      const adapter = new BailianQwenAdapter("test", "https://workspace.example", { ...binding, ...change });
+      await expect(adapter.startRound(initial)).rejects.toThrow("绑定");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

@@ -16,7 +16,7 @@
 
 | 逻辑 ID | wire ID | 角色 | 主要任务 |
 |---|---|---|---|
-| `deepseek-flash` | `deepseek-v4.1-flash-1017` | 默认主力 | 通用对话、深度思考、数学推理、编程、专业课问答、RAG、LaTeX 生成与修复、学习主解与裁决 |
+| `deepseek-flash` | `deepseek-v4.1-flash-1214` | 默认主力 | 通用对话、深度思考、数学推理、编程、专业课问答、RAG、LaTeX 生成与修复、学习主解与裁决 |
 | `qwen3.8-flash` | `qwen3.8-flash` | 快速/轻量 | 快速对话、OCR、公式识别、基础视觉、自动标题、意图识别、后台任务 |
 | `qwen4-max` | `qwen4-max` | 旗舰 | 复杂图表、课件分析、长文档、复杂 Agent、PDF/Word/PPT 成果物生成与质量验收、学习第二解 |
 | `kimi-k3.1-pro` | `kimi-k3.1-pro` | Deep Research 专属 | 研究计划、取证、评估、综合、核验；`internalOnly`，不进选择器、不接受用户参数 |
@@ -104,3 +104,7 @@
 
 - Provider 适配边界：见 `src/lib/agent/provider-adapter.ts` 与 `src/lib/agent/adapters/`
 - Tool 调用的策略校验与执行：见 [Policy Engine](./policy-engine.md)
+
+### 2026-12-15 模型修订
+
+新请求保持逻辑名 `deepseek-flash`，通过百炼 Responses 发送 `deepseek-v4.1-flash-1214`。已绑定的任务按其实际修订号入账，旧版 1017 的定价记录仍保留。北京地域 1214 模型的供应商成本按[百炼价目表](https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash)分时，东八区每天 08:00 至 22:00 为忙时，其他时间为闲时。平台用户信用点的规则保持不变。诊断时核对调用账本中的 providerModelId、endpointId 和 pricingVersion，不能只看逻辑名。

@@ -3,7 +3,7 @@ import { isUIRevisionRequest, uiRevisionContext } from "@/lib/chat/intelligent-u
 import { projectFilesForUI, type ProjectFilesProjection } from "@/lib/chat/intelligent-ui/project-data";
 import { INTELLIGENT_UI_PROMPT, PROJECT_UI_PROMPT } from "@/lib/chat/intelligent-ui/authoring";
 import { ResponsesConnectTimeoutError, ResponsesHttpError, ResponsesStreamInterruptedError, ResponsesTimeoutError } from "@/lib/agent/providers/responses/transport";
-import { ResponsesConfigurationError, ResponsesModelError } from "@/lib/agent/providers/responses/adapter-stream";
+import { ResponsesConfigurationError, ResponsesModelError, responsesOutputBudget } from "@/lib/agent/providers/responses/adapter-stream";
 import { ResponsesSerializationError } from "@/lib/agent/providers/responses/serialize";
 import { randomUUID } from "node:crypto";
 import {
@@ -51,6 +51,7 @@ import {
   runAgentLoop,
   type AgentLoopResult,
 } from "@/lib/agent/conversation-loop";
+import { requestsDirectWord, WordDeliveryError } from "./loop/word-delivery";
 import { createPrismaToolRunner } from "@/lib/agent/tools/tool-runner";
 import { PrismaToolExecutionAdapter } from "@/lib/agent/persistence/prisma-tool-execution-adapter";
 import { routeSkill } from "@/lib/agent/skill-router";
@@ -725,7 +726,11 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   const directReview = semesterReview && completePageContext && /docx|word/i.test(message) &&
     !/latex|排版模板|模拟卷|任务预算/i.test(message) &&
     activeTools.some(tool => tool.toolId === "artifact.publish");
-  if (directReview) {
+  const directWord = Boolean(directReview && requestsDirectWord(message));
+  const roundTools = directWord ? activeTools.filter(tool => tool.toolId === "artifact.publish") : activeTools;
+  if (directWord) {
+    systemPrompt += "\n\n【复习文档】当前已提供本轮全部文件的可读页文。只调用一次 artifact.publish，format 为 docx，content 为完整 Markdown。按实际章节逐节写核心定义、公式、条件、例题步骤和易错点，控制在约 2 万字内。合并重复内容，出处简短，保留公式结构。不要在聊天中重复正文。";
+  } else if (directReview) {
     systemPrompt += "\n\n【复习文档】当前已提供本轮全部文件的可读页文。直接按章逐节整理完整 Markdown，用 artifact.publish 一次发布 Word，保留标题层级与公式条件。不将原页压缩为摘要交给其他撰写者。发布成功后仅简述交付。";
   } else if (activeTools.some((tool) => tool.toolId === "artifact.compose")) {
     systemPrompt += "\n\n【资料成果】用户明确请求从项目资料生成手册、模拟卷或长报告时，调用 artifact.compose。保留题量、答案解析、版式、指定章节和预算等要求；明确要求 LaTeX 时选择 latex-pdf。工具已返回下载链接后直接交付，不再重复调用文件工具。";
@@ -1179,11 +1184,12 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   let streamResult: ProviderRound;
   let adapter: ReturnType<typeof createProviderAdapter> | undefined;
   try {
-    adapter = createProviderAdapter(modelRoute.provider, apiKey);
+    adapter = createProviderAdapter(modelRoute.provider, apiKey, undefined, modelBinding);
     const budgetDecision = await enforceModelBudget({
       userId,
       estimatedMicros: estimateRequestMicros({
         model,
+        ...(directWord && { maxOutputTokens: responsesOutputBudget({ model, thinkingEnabled, reasoningEffort, directWord }) }),
         inputText: routedMessages.map((message) => String(message.content ?? "")).join("\n"),
       }),
     });
@@ -1214,7 +1220,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         messages: routedMessages,
         thinkingEnabled,
         reasoningEffort,
-        activeTools,
+        activeTools: roundTools,
+        ...(directWord && { directWord }),
         attachments: effectiveAttachments,
         signal: input.signal,
       });
@@ -1306,7 +1313,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             model,
             thinkingEnabled,
             reasoningEffort,
-            activeTools,
+            activeTools: roundTools,
+            ...(directWord && { directWord }),
             messages: streamResult.requestMessages,
             context: {
               userId,
@@ -1345,7 +1353,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
                 outputTokens: usage.completion_tokens,
                 totalTokens: usage.total_tokens,
                 // 峰谷档按回合开始时间冻结，恢复执行也不重算。
-                requestStartedAt: new Date(runStartedAt),
+                requestStartedAt: input.durable?.requestStartedAt ?? new Date(runStartedAt),
                 agentExecutionId: input.durable?.executionId,
                 callRole: "main",
                 modelBinding,
@@ -1369,6 +1377,12 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             } } : {}),
           });
         } catch (error) {
+          if (directWord && !input.signal.aborted) {
+            // This is after response headers. A replay could bill the same
+            // long generation twice, or duplicate an already committed file.
+            throw new AgentRuntimeError(422, error instanceof WordDeliveryError
+              ? error.message : "Word 文档生成中断，未获得完整下载结果。请检查成果列表后按章节生成。");
+          }
           const mapped = mapProviderError(error);
           if (mapped) throw mapped;
           throw error;

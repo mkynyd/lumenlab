@@ -53,7 +53,7 @@ function mask(value) {
 
 // 唯一在用的生成式供应商是百炼；矩阵与 task-routing 保持一致。
 const CHAT_MATRIX = [
-  { task: "通用对话（默认主力）", model: "deepseek-v4.1-flash-1017" },
+  { task: "通用对话（默认主力）", model: "deepseek-v4.1-flash-1214" },
   { task: "快速/OCR/标题/意图", model: "qwen3.8-flash" },
   { task: "旗舰/长文档/成果物", model: "qwen4-max" },
   { task: "Deep Research 专属", model: "kimi-k3.1-pro" },

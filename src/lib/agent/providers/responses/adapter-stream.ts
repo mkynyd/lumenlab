@@ -25,9 +25,10 @@ export class ResponsesTerminalError extends Error {
  * budget bounded by the catalog while leaving room for thinking before text.
  * DeepSeek's thinking defaults are 64K (high) / 128K (max).
  */
-export function responsesOutputBudget(params: Pick<AdapterStreamParams, "model" | "thinkingEnabled" | "reasoningEffort">) {
+export function responsesOutputBudget(params: Pick<AdapterStreamParams, "model" | "thinkingEnabled" | "reasoningEffort" | "directWord">) {
   const entry = getModelCatalogEntry(params.model);
   const limit = entry?.maxOutputTokens ?? 8192;
+  if (params.directWord) return Math.min(limit, 131_072);
   const budget = params.thinkingEnabled
     ? (params.reasoningEffort === "max" ? 131_072 : 65_536)
     : (entry?.defaultOutputTokens ?? 32_768);
@@ -94,17 +95,6 @@ export async function streamResponsesAdapter(
   let cancelled = false;
   let successful = false;
   let truncationReason: string | null = null;
-  function emitUsage(
-    controller: ReadableStreamDefaultController<Uint8Array>,
-    encoder: TextEncoder,
-    acc: typeof accumulator
-  ) {
-    const usage = acc.usage;
-    if (usage) {
-      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ usage })}\n\n`));
-    }
-  }
-
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -123,9 +113,11 @@ export async function streamResponsesAdapter(
               // Keep the partial answer and provider usage instead of converting
               // truncation into a failed run that discards generated content.
               truncationReason = event.terminal.reason;
-              emitUsage(controller, encoder, accumulator);
+              // Usage was emitted immediately before the terminal. Do not
+              // release any calls from an incomplete batch, even valid JSON.
+              await iterator.return(undefined);
+              await dispose();
               controller.close();
-              successful = true;
               return;
             }
             if (event.terminal.status !== "completed") throw new ResponsesTerminalError(event.terminal);

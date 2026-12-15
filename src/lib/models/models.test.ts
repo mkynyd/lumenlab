@@ -89,3 +89,36 @@ describe("usage ledger", () => {
     expect(actual.pricingVersion).toBe("ark-2026-11-29");
   });
 });
+
+describe("Bailian Flash revisions", () => {
+  const call = {
+    userId: "qa", provider: "bailian", model: "deepseek-flash",
+    uncachedInputTokens: 1_000_000, cachedInputTokens: 1_000_000, outputTokens: 1_000_000, totalTokens: 3_000_000,
+  };
+  const old = { providerId: "bailian", logicalModelId: "deepseek-flash", providerModelId: "deepseek-v4.1-flash-1017" };
+  it.each([
+    ["2026-12-18T23:59:59Z", 5_020_000],
+    ["2026-12-19T00:00:00Z", 10_040_000],
+    ["2026-12-19T13:59:59Z", 10_040_000],
+    ["2026-12-19T14:00:00Z", 5_020_000],
+  ])("uses the Beijing daily rate at %s", (when, costMicros) => {
+    const row = buildModelUsageLedgerRecord({ ...call, at: new Date(when) });
+    expect(row).toMatchObject({
+      costMicros, providerModelId: "deepseek-v4.1-flash-1214",
+      endpointId: "bailian:deepseek-v4.1-flash-1214", pricingVersion: "dashscope-2026-12-15",
+    });
+  });
+  it("respects the frozen revision and tier without taking an unrelated binding", () => {
+    const at = new Date("2026-12-19T05:00:00Z");
+    expect(buildModelUsageLedgerRecord({ ...call, at, modelBinding: old })).toMatchObject({
+      providerModelId: old.providerModelId, endpointId: "bailian:" + old.providerModelId,
+      pricingVersion: "dashscope-2026-11-29", costMicros: 5_020_000,
+    });
+    for (const modelBinding of [{...old, providerId: "volcengine"}, {...old, logicalModelId: "qwen4-max"}]) {
+      expect(buildModelUsageLedgerRecord({ ...call, at, modelBinding }).providerModelId).toBe("deepseek-v4.1-flash-1214");
+    }
+    expect(buildModelUsageLedgerRecord({ ...call, at, modelBinding: {...old, serviceTier: "batch"} })).toMatchObject({
+      serviceTier: "batch", pricingVersion: "unknown", costMicros: null,
+    });
+  });
+});

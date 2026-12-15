@@ -139,11 +139,11 @@ export type CatalogModelId = ChatModel | LegacyChatModel | (typeof RESERVED_CHAT
 export const MODEL_CATALOG_ENTRIES: readonly ModelCatalogEntry[] = [
   {
     id: "deepseek-flash",
-    wireId: "deepseek-v4.1-flash-1017",
+    wireId: "deepseek-v4.1-flash-1214",
     provider: "bailian",
     displayName: "DeepSeek V4.1 Flash",
     vendor: "阿里云百炼",
-    detailName: "DeepSeek V4.1 Flash 1017",
+    detailName: "DeepSeek V4.1 Flash 1214",
     description: "平台默认主力模型。552B MoE 轻量旗舰，原生图文理解，1M 上下文、384K 输出，适合通用对话、深度思考、数学推理、编程、RAG 与 LaTeX。",
     inputLabel: "文本 · 图片",
     inputTypes: ["text", "image"],

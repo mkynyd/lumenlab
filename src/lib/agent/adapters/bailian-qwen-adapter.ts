@@ -4,7 +4,9 @@ import type { AdapterStreamParams, AdapterStreamResult, ProviderAdapter, Provide
 import { createProviderRound } from "@/lib/agent/provider-adapter";
 import type { ToolMetadata } from "@/lib/agent/types";
 import { fromResponsesToolName, buildQwenResponsesBody } from "@/lib/agent/providers/responses/serialize";
-import { prepareResponsesMessages, responsesModel, responsesOutputBudget, streamResponsesAdapter } from "@/lib/agent/providers/responses/adapter-stream";
+import { prepareResponsesMessages, ResponsesModelError, responsesModel, responsesOutputBudget, streamResponsesAdapter } from "@/lib/agent/providers/responses/adapter-stream";
+import type { ModelBinding } from "@/lib/models/affinity";
+import { isBailianRevision } from "./bailian-revision";
 import { BailianQwenNativeAdapter } from "./bailian-qwen-native";
 
 export class BailianQwenError extends Error {
@@ -38,7 +40,8 @@ export class BailianQwenAdapter implements ProviderAdapter {
 
   constructor(
     private readonly apiKey: string,
-    private readonly baseUrl: string
+    private readonly baseUrl: string,
+    private readonly binding?: ModelBinding
   ) {
     // 原生端点与 Responses 工作空间域名不同：去掉 compatible-mode 后缀回到
     // DashScope API 根；若传入的 baseUrl 已是原生形态则原样使用。
@@ -49,13 +52,20 @@ export class BailianQwenAdapter implements ProviderAdapter {
   }
 
   async stream(params: AdapterStreamParams): Promise<AdapterStreamResult> {
+    const current = responsesModel(params.model, "bailian");
+    const binding = this.binding;
+    if (binding && (binding.providerId !== this.provider || binding.logicalModelId !== params.model ||
+      binding.serviceTier !== "standard" || !isBailianRevision(params.model, binding.providerModelId))) {
+      throw new ResponsesModelError("百炼模型绑定与当前请求不一致");
+    }
     return streamResponsesAdapter({
       apiKey: this.apiKey,
       baseUrl: this.baseUrl,
       signal: params.signal,
+      ...(params.directWord && { timeoutMs: 600_000, networkRetryAttempts: 0 as const }),
       body: buildQwenResponsesBody({
         ...params,
-        model: responsesModel(params.model, "bailian"),
+        model: binding?.providerModelId ?? current,
         messages: prepareResponsesMessages(params),
         attachments: [],
         maxOutputTokens: responsesOutputBudget(params),

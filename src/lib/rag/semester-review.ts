@@ -44,7 +44,7 @@ function chapterChecklist(sources: readonly ReviewSource[]) {
   return [
     "【复习核对】先在内部按实际章节列出定义、公式、前提、反例和例题解法，再按用户要求取舍。只处理指定范围。不要输出核对过程。",
     outline.length ? "从资料名识别到的小节线索（小数点前是章号，按章归并，以正文为准）：" + outline.join("、") + "。" : "",
-    "区分充分、必要和等价。以定义独立推导公式，代入边界值复算，检查符号、单位、初始条件和相互矛盾处。课件的简化说法注明范围，不能确定的标未核实。",
+    "区分充分、必要和等价。以定义独立推导公式，代入边界值复算，检查符号、单位、初始条件和相互矛盾处。课件的简化说法注明范围，不能确定的标未核实。例题的方程、输入和解答必须来自同一题，不能套用相邻例题或辅助问题的结果。总结也要保留推导所需的条件。",
     "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
   ].filter(Boolean).join("\n");
 }
@@ -173,7 +173,14 @@ const checkFormat = {
   },
 };
 
-function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, audit: Audit) {
+// A large survey may omit the particular example under correction from its
+// initial evidence budget. Give the second pass that exact, unambiguous source.
+const exampleId = /(?:例题?|习题|练习|example|exercise)\s*\d+(?:\s*[-.－–—]\s*\d+){1,4}(?![\d.－–—-])/giu;
+function examples(text: string) {
+  return [...text.matchAll(exampleId)].map(m => m[0].toLowerCase().replace(/\s/g, "").replace(/[－–—]/g, "-"));
+}
+
+function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, audit: Audit, pages: readonly ReviewPage[]) {
   const before = draft.split("\n");
   const after = proposed.text.split("\n");
   const pairs = proposed.lines.map(n => ({
@@ -181,9 +188,36 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
     preceding: safeTextPrefix(before.slice(Math.max(n - 8, 0), n - 1).join("\n").slice(-900), 900),
     following: safeTextPrefix(before.slice(n, n + 3).join("\n"), 380),
   }));
+  const targets = new Set(pairs.flatMap(pair => examples(pair.original)));
+  const matching = new Map<string, Set<string>>();
+  if (targets.size) for (const name of new Set(pages.map(page => page.name))) {
+    for (const id of examples(name.replace(/\.[^.]+$/u, ""))) {
+      if (!targets.has(id)) continue;
+      const names = matching.get(id) ?? new Set<string>();
+      names.add(name);
+      matching.set(id, names);
+    }
+  }
+  const focus = new Set([...matching.values()].flatMap(names => names.size === 1 ? [...names] : []));
+  const direct = pages.filter(p => focus.has(p.name));
+  const key = (p: ReviewPage) => JSON.stringify([p.name, p.page]);
+  const seen = new Set<string>();
+  const duplicate = new Set<string>();
+  for (const p of direct) {
+    if (seen.has(key(p))) duplicate.add(p.name);
+    seen.add(key(p));
+  }
+  let specific = "";
+  for (const p of direct) {
+    if (duplicate.has(p.name)) continue;
+    const label = safeTextPrefix(p.name.replace(/[\r\n]/g, " "), 150);
+    const item = "《" + label + "》第" + p.page + "页\n" + safeTextPrefix(p.text, 1300) + "\n";
+    if (specific.length + item.length > 9000) break;
+    specific += item;
+  }
   return [
-    "授权资料原页片段", audit.evidence, "相互独立的候选修订", JSON.stringify(pairs),
-    "逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。两个版本可能都错。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才将该行号放入 accepted。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
+    "授权资料原页片段", specific, safeTextPrefix(audit.evidence, 20000 - specific.length), "相互独立的候选修订", JSON.stringify(pairs),
+    "逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。逐题核对题号、输入及方程，不能把辅助问题的解当作原问题的解。比较式的双方都要有同页依据。两个版本可能都错。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才将该行号放入 accepted。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
   ].join("\n");
 }
 
@@ -239,7 +273,7 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
           try {
             const verdict = await callTaskModel({
               ctx: scope, role: "verifier", reviewFormat: checkFormat, maxOutputTokens: 400,
-              system: verificationRules, prompt: checkPrompt(draft, fixed, audit),
+              system: verificationRules, prompt: checkPrompt(draft, fixed, audit, pages),
               step: {
                 binding, signal: check, budgetMicros: Math.max(0, 4_000_000 - result.costMicros),
                 node: { nodeKey: "semester-check" },

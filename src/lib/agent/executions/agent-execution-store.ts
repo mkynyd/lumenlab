@@ -235,6 +235,12 @@ const researchStateSchema = z
   .strict();
 
 const checkpointBaseSchema = z.object({
+  // Pre-revision checkpoints contain only the logical model. Never infer their
+  // deployment from a date or persist provider-private continuation state.
+  frozenModel: z.object({
+    wireId: z.string().min(1).max(160),
+    createdAt: z.string().datetime(),
+  }).strict().optional(),
   round: z.number().int().nonnegative(),
   model: z
     .object({

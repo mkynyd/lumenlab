@@ -47,6 +47,20 @@ describe("semester review", () => {
     expect(call.mock.calls[1][0].step.budgetMicros).toBe(3_999_900);
   });
 
+  it("prioritizes the precise example named on a changed line before the general excerpts", async () => {
+    const input = draft.replace("平均功率为一", "例 2–5–2 平均功率为一");
+    query.mockResolvedValue([entry,
+      { ...entry, fileId: "ex", runId: "second", pageNumber: 1, text: "原方程与解答" },
+      { ...entry, fileId: "aux", runId: "third", pageNumber: 1, text: "辅助问题" },
+    ]);
+    const review = createSemesterReview(scope, "期末复习", [
+      ...sources, { id: "ex", originalName: "例2-5-2.pptx", parseRunId: "second" },
+      { id: "aux", originalName: "例2-5-20.pptx", parseRunId: "third" },
+    ])!;
+    await review.reviewDraft(input, signal);
+    expect(call.mock.calls[1][0].prompt).toMatch(/^授权资料原页片段\n《例2-5-2.pptx》第1页\n原方程与解答/);
+  });
+
   it("applies no proposed changes when the independent check cannot confirm them", async () => {
     call.mockResolvedValueOnce({ costMicros: 10, text: JSON.stringify({ edits }) }).mockRejectedValueOnce(new Error("timeout"));
     const review = createSemesterReview(scope, "期末复习", sources)!;

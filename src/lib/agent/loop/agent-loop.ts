@@ -1,3 +1,5 @@
+import { WordDeliveryError } from "./word-delivery";
+import { readArtifactDownload } from "@/lib/artifacts/download";
 import { logger } from "@/lib/logger";
 import type { ReasoningEffortLevel } from "@/lib/chat/model-catalog";
 import { projectFilesForUI, type ProjectFilesProjection } from "@/lib/chat/intelligent-ui/project-data";
@@ -20,6 +22,7 @@ import type { ToolRunner } from "../tools/tool-runner";
 import type { DeepSeekMessage } from "@/lib/deepseek";
 
 export interface AgentLoopInput {
+  directWord?: boolean;
   provider: ProviderAdapter;
   initialRound: ProviderRound;
   model: string;
@@ -84,7 +87,7 @@ export interface AgentLoopResult {
 
 export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
   const review = input.context.reviewDraft;
-  if (!review) return driveAgentLoop(input);
+  if (!review && !input.directWord) return driveAgentLoop(input);
 
   // Only the final, UI-parsed text can be reviewed. Keep reasoning, usage and
   // tool progress live. Never forward a draft that differs from saved history.
@@ -95,6 +98,9 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     },
   });
   if (result.status === "cancelled" || input.signal.aborted) return result;
+  if (input.directWord && result.status === "completed" && result.stopReason !== "word_published") {
+    throw new WordDeliveryError(!!result.finalRound.getTruncationReason?.());
+  }
   const round = result.finalRound;
   const events: ProviderStreamEvent[] = [];
   const reader = round.events.getReader();
@@ -110,7 +116,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     reader.releaseLock();
   }
   const draft = sanitizeModelText(text);
-  const answer = result.status === "completed" && !round.getTruncationReason?.()
+  const answer = review && !input.directWord && result.status === "completed" && !round.getTruncationReason?.()
     ? await review(draft, input.signal) : draft;
   if (answer && !input.signal.aborted) {
     const delta = { type: "text_delta", text: answer } as const;
@@ -180,6 +186,10 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
       if (input.signal.aborted || isAbortError(error)) {
         return cancelled(roundResult, loopUsage);
       }
+      // A malformed terminal tool payload may still contain billed usage.
+      // This path exits before the usual per-round accounting below.
+      const usage = input.directWord && roundResult.getUsage();
+      if (usage) await input.onRoundUsage?.({ round, usage }).catch(() => undefined);
       throw error;
     }
     captureRoundUsage(roundResult);
@@ -192,6 +202,10 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
       }
     }
     const normalizedCalls = roundResult.getToolCalls();
+    if (input.directWord && (roundResult.getTruncationReason?.() || normalizedCalls.length !== 1 ||
+        normalizedCalls[0].name !== "artifact.publish" || normalizedCalls[0].input.format !== "docx")) {
+      throw new WordDeliveryError(!!roundResult.getTruncationReason?.());
+    }
     const executable: NormalizedToolCall[] = [];
     const scheduledKeys = new Set(executedKeys);
 
@@ -300,6 +314,19 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
         };
       }
 
+      if (input.directWord) {
+        const receipt = result.status === "succeeded" ? readArtifactDownload(result.summary) : undefined;
+        if (receipt?.format !== "docx") {
+          throw new WordDeliveryError(!!roundResult.getTruncationReason?.());
+        }
+        // The tool's own verified result is sufficient. Never feed a long
+        // manuscript back to the model merely to generate a download link.
+        const answer = `[下载 Word 文档](${receipt.downloadUrl})`;
+        return {
+          status: "completed", pendingExecutionIds: [], stopReason: "word_published", usage: loopUsage,
+          finalRound: replaceRoundEvents(roundResult, answer, sanitizeModelText(roundResult.getRawReasoning())),
+        };
+      }
       if (result.status === "succeeded") {
         if (input.intelligentUI && input.context.projectId && call.name === "project_files.list" &&
             (call.input.projectId === undefined || call.input.projectId === input.context.projectId)) {

@@ -216,6 +216,36 @@ export const MODEL_PRICES: readonly ModelPrice[] = [
   {
     providerId: "bailian",
     logicalModelId: "deepseek-flash",
+    providerModelId: "deepseek-v4.1-flash-1214",
+    serviceTier: "standard",
+    period: "offPeak",
+    currency: "CNY",
+    uncachedInputPerMillion: 1,
+    cachedInputPerMillion: 0.02,
+    outputPerMillion: 4,
+    effectiveFrom: "2026-12-14",
+    pricingVersion: "dashscope-2026-12-15",
+    source: "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+    lastVerifiedAt: "2026-12-15",
+  },
+  {
+    providerId: "bailian",
+    logicalModelId: "deepseek-flash",
+    providerModelId: "deepseek-v4.1-flash-1214",
+    serviceTier: "standard",
+    period: "peak",
+    currency: "CNY",
+    uncachedInputPerMillion: 2,
+    cachedInputPerMillion: 0.04,
+    outputPerMillion: 8,
+    effectiveFrom: "2026-12-14",
+    pricingVersion: "dashscope-2026-12-15",
+    source: "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+    lastVerifiedAt: "2026-12-15",
+  },
+  {
+    providerId: "bailian",
+    logicalModelId: "deepseek-flash",
     providerModelId: "deepseek-v4.1-flash-1017",
     serviceTier: "standard",
     period: "offPeak",
@@ -313,9 +343,16 @@ export function isArkPeakHour(date: Date): boolean {
 export function pricingPeriodFor(
   providerId: ChatModelProvider,
   at: Date,
-  logicalModelId?: string
+  logicalModelId?: string,
+  providerModelId?: string
 ): PricingPeriod {
-  // 百炼 DeepSeek 同样区分忙闲时；Qwen/Kimi 为固定价。
+  // Beijing Bailian pricing for the current revision uses daily 08:00–22:00 UTC+8.
+  // Preserve Ark and previously frozen 1017 records with their original schedule.
+  if (providerId === "bailian" && logicalModelId === "deepseek-flash" &&
+      (!providerModelId || providerModelId === "deepseek-v4.1-flash-1214")) {
+    const hour = (at.getUTCHours() + 8) % 24;
+    return hour >= 8 && hour < 22 ? "peak" : "offPeak";
+  }
   if (providerId === "volcengine" || (providerId === "bailian" && logicalModelId === "deepseek-flash")) {
     return isArkPeakHour(at) ? "peak" : "offPeak";
   }
@@ -330,7 +367,10 @@ export function findModelPrice(input: {
   at?: Date;
   pricingVersion?: string;
 }): ModelPrice | undefined {
-  const period = pricingPeriodFor(input.providerId, input.at ?? new Date(), input.logicalModelId);
+  const revision = input.providerModelId ??
+    (input.pricingVersion === "dashscope-2026-11-29" && input.logicalModelId === "deepseek-flash"
+      ? "deepseek-v4.1-flash-1017" : undefined);
+  const period = pricingPeriodFor(input.providerId, input.at ?? new Date(), input.logicalModelId, revision);
   const tier = input.serviceTier ?? "standard";
   return (
     MODEL_PRICES.find(

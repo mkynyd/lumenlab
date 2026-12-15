@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createModelBinding } from "@/lib/models/affinity";
 import {
   ALL_CHAT_MODELS,
   DEFAULT_CHAT_MODELS,
@@ -85,9 +86,27 @@ describe("chat model catalog", () => {
     }
   });
 
+  it("pins new DeepSeek bindings to 1214 while retaining the public logical ID", () => {
+    const binding = createModelBinding({
+      logicalModelId: DEEPSEEK_CHAT_MODEL,
+      affinityScopeId: "new-request",
+      thinkingEnabled: true,
+      reasoningEffort: "max",
+    });
+    expect(binding).toMatchObject({
+      logicalModelId: "deepseek-flash",
+      providerId: "bailian",
+      providerModelId: "deepseek-v4.1-flash-1214",
+      endpointId: "bailian:deepseek-v4.1-flash-1214",
+      modelRevision: "deepseek-v4.1-flash-1214",
+    });
+    expect(isUserSelectableChatModel(binding.providerModelId)).toBe(false);
+  });
+
   it("describes active models with wire IDs, modalities, limits and reasoning mapping", () => {
     expect(getModelCatalogEntry("deepseek-flash")).toMatchObject({
-      wireId: "deepseek-v4.1-flash-1017",
+      wireId: "deepseek-v4.1-flash-1214",
+      detailName: "DeepSeek V4.1 Flash 1214",
       provider: "bailian",
       inputTypes: ["text", "image"],
       contextWindowTokens: 1_000_000,
