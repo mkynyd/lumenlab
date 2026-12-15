@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, useEffect, useRef, useState } from "react";
+import { createElement, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { ArrowUp, Camera, Gauge, Globe, Image as ImageIcon, Paperclip, Plus, Sparkles, StopCircle, X } from "lucide-react";
 import type { FileAttachment } from "@/lib/chat/router";
 import {
@@ -27,7 +27,15 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 
+const cameraAction = { label: "拍照", icon: Camera } as const;
+const photoAction = { label: "照片", icon: ImageIcon } as const;
+const fileAction = { label: "文件", icon: Paperclip } as const;
+const sourceActions = [cameraAction, photoAction, fileAction];
+const chatSourceActions = [fileAction, photoAction, cameraAction];
+
 interface ChatInputProps {
+  ref?: Ref<HTMLTextAreaElement>;
+  chatWorkspace?: boolean;
   onSend: (message: string, attachments: FileAttachment[], onAccepted?: () => void) => void | boolean | Promise<void | boolean>;
   onStop?: () => void;
   isStreaming?: boolean;
@@ -133,6 +141,8 @@ function AttachmentPreviewChip({
 }
 
 export function ChatInput({
+  ref,
+  chatWorkspace = false,
   onSend,
   onStop,
   isStreaming = false,
@@ -190,10 +200,11 @@ export function ChatInput({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [mobileModelOpen, setMobileModelOpen] = useState(false);
   const showMobileModelTool = Boolean(model && onModelChange);
-  const compactTools = toolsSide === "bottom";
+  const compactTools = toolsSide === "bottom" && !chatWorkspace;
   const sourceButtonClassName = cn(
-    "flex h-16 flex-col items-center justify-center gap-1 rounded-[10px] px-1 text-[12px] font-normal text-[var(--color-text-secondary)]",
-    compactTools && "max-md:h-12"
+    "flex h-16 flex-col items-center justify-center gap-1 rounded-[10px] px-1 text-[12px] font-normal text-[var(--color-text-secondary)] focus-visible:outline-none!",
+    compactTools && "max-md:h-12",
+    chatWorkspace && "md:h-10 md:flex-row md:justify-start md:gap-3 md:px-2 md:text-[13px] md:text-[var(--color-text-primary)] md:[&_svg]:size-[18px]!"
   );
 
   // 附件校验的非阻断提示：自动消隐，不阻塞输入与发送。
@@ -209,6 +220,7 @@ export function ChatInput({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const sourceInputs = { 拍照: cameraInputRef, 照片: photoInputRef, 文件: fileInputRef };
   const currentValue = value ?? internalValue;
   useEffect(() => {
     latestDraft.current = { value: currentValue, attachments };
@@ -225,6 +237,8 @@ export function ChatInput({
     paddingY: 4,
     fontFamily: '"Noto Sans SC"',
   });
+
+  useImperativeHandle(ref, () => textareaRef.current!, [textareaRef]);
 
   function changeToolsOpen(open: boolean) {
     setToolsOpen(open);
@@ -443,7 +457,10 @@ export function ChatInput({
         </p>
       )}
       <div
-        className="workbench-input-dock chat-composer relative"
+        className={cn(
+          "workbench-input-dock chat-composer relative",
+          chatWorkspace && "shadow-[var(--shadow-lift)]! focus-within:shadow-[var(--elevation-dialog)]!",
+        )}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -502,7 +519,10 @@ export function ChatInput({
                 type="button"
                 variant="ghost"
                 disabled={disabled || isStreaming}
-                className="chat-composer-add size-10 shrink-0 rounded-full text-[var(--color-text-secondary)] md:size-9 md:bg-[var(--color-panel-muted)]"
+                className={cn(
+                  "chat-composer-add size-10 shrink-0 rounded-full text-[var(--color-text-secondary)] focus-visible:outline-none! md:size-9",
+                  chatWorkspace ? "[&_svg]:size-5!" : "md:bg-[var(--color-panel-muted)]"
+                )}
                 aria-label="更多输入选项"
               >
                 <Plus />
@@ -510,52 +530,30 @@ export function ChatInput({
             </PopoverTrigger>
             <PopoverContent
               side={toolsSide}
-              avoidCollisions={toolsSide === "top"}
+              avoidCollisions={chatWorkspace || toolsSide === "top"}
+              collisionPadding={chatWorkspace ? 12 : 0}
               align="start"
-              sideOffset={8}
+              sideOffset={chatWorkspace ? 16 : 8}
               aria-label="添加来源"
-              className={cn("chat-composer-popover w-[min(18rem,calc(100vw-1.25rem))] border-0 p-2", compactTools && "max-md:w-[min(18rem,calc(100vw-2.5rem))]")}
+              className={cn("chat-composer-popover w-[min(18rem,calc(100vw-1.25rem))] border-0 p-2", compactTools && "max-md:w-[min(18rem,calc(100vw-2.5rem))]", chatWorkspace && "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto")}
             >
-              <div className={cn("grid grid-cols-3 gap-1.5", compactTools && showMobileModelTool && "max-md:grid-cols-4")}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={disabled || isStreaming}
-                  onClick={() => {
-                    changeToolsOpen(false);
-                    cameraInputRef.current?.click();
-                  }}
-                  className={sourceButtonClassName}
-                >
-                  <Camera size={18} strokeWidth={1.8} />
-                  拍照
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={disabled || isStreaming}
-                  onClick={() => {
-                    changeToolsOpen(false);
-                    photoInputRef.current?.click();
-                  }}
-                  className={sourceButtonClassName}
-                >
-                  <ImageIcon size={18} strokeWidth={1.8} />
-                  照片
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={disabled || isStreaming}
-                  onClick={() => {
-                    changeToolsOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                  className={sourceButtonClassName}
-                >
-                  <Paperclip size={18} strokeWidth={1.8} />
-                  文件
-                </Button>
+              <div className={cn("grid grid-cols-3 gap-1.5", chatWorkspace && "md:grid-cols-1 md:gap-0.5", compactTools && showMobileModelTool && "max-md:grid-cols-4")}>
+                {(chatWorkspace ? chatSourceActions : sourceActions).map(({ label, icon: Icon }) => (
+                  <Button
+                    key={label}
+                    type="button"
+                    variant="ghost"
+                    disabled={disabled || isStreaming}
+                    onClick={() => {
+                      changeToolsOpen(false);
+                      sourceInputs[label].current?.click();
+                    }}
+                    className={sourceButtonClassName}
+                  >
+                    <Icon size={18} strokeWidth={1.8} />
+                    {label}
+                  </Button>
+                ))}
                 {compactTools && showMobileModelTool && (
                   <Button type="button" variant="ghost" onClick={openMobileModel} disabled={disabled || isStreaming} className={cn(sourceButtonClassName, "md:hidden")} aria-label="模型与思考">
                     <Gauge size={18} strokeWidth={1.8} /> 模型
@@ -576,7 +574,7 @@ export function ChatInput({
                 </div>
               )}
               {((onWebSearchToggle && webSearchSupported) || onSkillChange) && (
-                <div className="h-2" />
+                <div className={chatWorkspace ? "mx-2 my-1.5 h-px bg-[var(--color-separator)]" : "h-2"} />
               )}
               <div className="flex flex-col gap-0.5">
                 {onWebSearchToggle && webSearchSupported && (

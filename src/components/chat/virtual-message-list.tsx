@@ -1,7 +1,10 @@
 "use client";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, List } from "lucide-react";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import type { ChatUIStream } from "@/lib/chat/intelligent-ui/client-state";
 import type { ChatMessage } from "@/lib/hooks/use-chat";
@@ -92,6 +95,9 @@ export function VirtualMessageList({
 }) {
   const parentRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const jumpTarget = useRef<number | null>(null);
+  const questions = floatingNavInset ? messages.filter((message) => message.role === "user") : [];
   const lastMessage = messages.at(-1);
   const lastContent = lastMessage?.content ?? "";
   const userAtBottomRef = useRef(true);
@@ -104,7 +110,7 @@ export function VirtualMessageList({
     if (!el) return;
     el.scrollTo({
       top: el.scrollHeight,
-      behavior: smooth ? "smooth" : "instant",
+      behavior: smooth && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant",
     });
   }, []);
 
@@ -173,7 +179,9 @@ export function VirtualMessageList({
         });
       }
     });
-    observer.observe(content);
+    // 输入坞增高只改变底部 padding，content-box 不会触发跟随。
+    observer.observe(content, { box: "border-box" });
+    if (parentRef.current) observer.observe(parentRef.current);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [scrollToBottom]);
 
@@ -188,7 +196,50 @@ export function VirtualMessageList({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={parentRef} className={`min-h-0 flex-1 overflow-y-auto overscroll-y-contain bg-[var(--color-bg)] pb-36 sm:pb-32${floatingNavInset ? " pt-16 lg:pt-0" : ""}`}>
+      {questions.length > 1 && (
+        <DropdownMenu modal={false} open={outlineOpen} onOpenChange={setOutlineOpen}>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="对话目录"
+              title="对话目录"
+              className="absolute right-3 top-3 z-10 flex size-11 items-center justify-center rounded-full bg-[var(--color-panel)] text-[var(--color-text-secondary)] shadow-[var(--shadow-pill)] hover:text-[var(--color-text-primary)] focus-visible:bg-[var(--color-accent-soft)] focus-visible:outline-none! data-[state=open]:text-[var(--color-accent)] md:right-[4.5rem] md:size-9 md:rounded-xl"
+            >
+              <List size={18} strokeWidth={1.8} aria-hidden />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            collisionPadding={12}
+            className="max-h-[min(60dvh,var(--radix-dropdown-menu-content-available-height))] w-[min(22rem,calc(100vw-1.5rem))]"
+            onCloseAutoFocus={(event) => {
+              const index = jumpTarget.current;
+              jumpTarget.current = null;
+              if (index === null) return;
+              const target = contentRef.current?.querySelectorAll<HTMLElement>(":scope > [data-question]")[index];
+              if (!target) return;
+              event.preventDefault();
+              target.focus({ preventScroll: true });
+              target.scrollIntoView({ block: "start", behavior: "instant" });
+              const el = parentRef.current;
+              if (el) userAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_BOTTOM_THRESHOLD;
+            }}
+          >
+            <DropdownMenuLabel>对话目录</DropdownMenuLabel>
+            {outlineOpen && questions.map(({ id, content, attachments }, index) => (
+              <DropdownMenuItem
+                key={id}
+                className="min-h-11 cursor-pointer md:min-h-10"
+                onSelect={() => { jumpTarget.current = index; }}
+              >
+                <span className="min-w-5 shrink-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{index + 1}</span>
+                <span className="line-clamp-2 min-w-0 wrap-anywhere">{content.trim() || attachments?.[0]?.name || "附件"}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      <div ref={parentRef} className={`min-h-0 flex-1 overflow-y-auto overscroll-y-contain bg-[var(--color-bg)]${floatingNavInset ? " pt-16 min-[1280px]:pt-3" : ""}`}>
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <p className="text-sm font-medium text-[var(--color-text-primary)]">
@@ -199,33 +250,46 @@ export function VirtualMessageList({
             </p>
           </div>
         ) : null}
-        <div ref={contentRef} className="w-full">
-          {messages.map((message) => (
-            <Bubble
-              key={message.id}
-              message={message}
-              onSaveArtifact={onSaveArtifact}
-              onSkillFollowUp={onSkillFollowUp}
-              intelligentUIStream={intelligentUIStream}
-              onIntelligentDraft={onIntelligentDraft}
-            />
-          ))}
+        <div ref={contentRef} className="w-full pb-[calc(var(--chat-dock-height,7rem)+1rem)]">
+          {messages.map((message) => {
+            const bubble = (
+              <Bubble
+                key={message.id}
+                message={message}
+                onSaveArtifact={onSaveArtifact}
+                onSkillFollowUp={onSkillFollowUp}
+                intelligentUIStream={intelligentUIStream}
+                onIntelligentDraft={onIntelligentDraft}
+              />
+            );
+            if (!floatingNavInset || message.role !== "user") return bubble;
+            return (
+              <div
+                key={message.id}
+                tabIndex={-1}
+                className="scroll-mt-16 outline-none"
+                data-question=""
+              >
+                {bubble}
+              </div>
+            );
+          })}
         </div>
-        {pinned && (
-          <button
-            onClick={() => {
-              scrollToBottom(true);
-              pinnedRef.current = false;
-              setPinned(false);
-              userAtBottomRef.current = true;
-            }}
-            className="fixed bottom-28 right-5 z-20 flex size-10 items-center justify-center rounded-full border border-[var(--color-border-light)] bg-[var(--color-control)] text-[var(--color-text-secondary)] transition-[background-color,color,transform] duration-150 hover:bg-[var(--color-interaction-hover)] hover:text-[var(--color-text-primary)] active:scale-[0.97] sm:right-8"
-            aria-label="滚动到底部"
-          >
-            <ArrowDown size={16} strokeWidth={2} aria-hidden="true" />
-          </button>
-        )}
       </div>
+      {pinned && (
+        <button
+          onClick={() => {
+            scrollToBottom(true);
+            pinnedRef.current = false;
+            setPinned(false);
+            userAtBottomRef.current = true;
+          }}
+          className="absolute bottom-[calc(var(--chat-dock-height,7rem)+0.5rem)] left-1/2 z-20 flex size-10 -translate-x-1/2 items-center justify-center rounded-full bg-[var(--color-control)] text-[var(--color-text-secondary)] shadow-[var(--shadow-lift)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:bg-[var(--color-accent-soft)] focus-visible:outline-none! motion-reduce:transition-none"
+          aria-label="滚动到底部"
+        >
+          <ArrowDown size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }

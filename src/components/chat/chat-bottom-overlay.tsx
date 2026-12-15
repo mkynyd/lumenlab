@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+"use client";
+
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -12,8 +14,26 @@ export function ChatBottomOverlay({
   children: ReactNode;
   className?: string;
 }) {
+  const dockRef = useRef<HTMLDivElement>(null);
+
+  // 输入、多附件、项目快捷任务都会改变浮层高度。只向同一聊天区的消息列表传递占位。
+  useLayoutEffect(() => {
+    const dock = dockRef.current;
+    const area = dock?.parentElement;
+    if (!dock || !area || typeof ResizeObserver === "undefined") return;
+    const syncHeight = () => area.style.setProperty("--chat-dock-height", `${dock.offsetHeight}px`);
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(dock, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      area.style.removeProperty("--chat-dock-height");
+    };
+  }, []);
+
   return (
     <div
+      ref={dockRef}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-10",
         className

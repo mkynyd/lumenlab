@@ -5,7 +5,12 @@ import { Check, Copy } from "lucide-react";
 import { copyText } from "@/lib/browser/copy-text";
 import { cn } from "@/lib/utils";
 
-export const messageActionClass = "inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-md text-text-secondary hover:bg-[var(--color-interaction-hover)] hover:text-text-primary focus-visible:bg-[var(--color-interaction-hover)] focus-visible:text-text-primary focus-visible:outline-none aria-expanded:bg-[var(--color-interaction-hover)]";
+export const messageActionClass = cn(
+  "inline-flex size-11 shrink-0 items-center justify-center rounded-md md:pointer-fine:size-8",
+  "text-text-tertiary hover:bg-[var(--color-interaction-hover)] hover:text-text-primary",
+  "focus-visible:bg-[var(--color-accent-soft)] focus-visible:text-text-primary focus-visible:outline-none!",
+  "aria-expanded:bg-[var(--color-interaction-hover)] aria-expanded:text-text-primary"
+);
 
 interface MessageProps {
   role: "user" | "assistant";
@@ -74,13 +79,19 @@ export function Message({ role, content, streaming = false, markdownRoot, childr
   const copyLabel = isUser ? "复制消息" : "复制回复";
 
   return (
-    <div className={cn("min-w-0 w-full", isUser && "flex flex-col items-end")}>
+    <div className={cn("min-w-0 w-full", isUser && "group/question flex flex-col items-end")}>
       {children}
       {!streaming && (content.trim() || actions) && (
         <div
           role="group"
           aria-label={isUser ? "消息操作" : "回复操作"}
-          className={cn("mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-x-0.5", isUser && "justify-end")}
+          className={cn(
+            "mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-x-0.5",
+            isUser
+              ? "justify-end md:-mr-2 motion-safe:transition-opacity"
+              : "-ml-2",
+            isUser && !copyStatus && "md:pointer-fine:opacity-0 group-hover/question:opacity-100 group-focus-within/question:opacity-100"
+          )}
         >
           {content.trim() && (
             <button type="button" className={messageActionClass} title={copyStatus === "copied" ? "已复制" : copyLabel} aria-label={copyLabel} onClick={copy}>

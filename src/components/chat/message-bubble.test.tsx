@@ -132,6 +132,39 @@ describe("MessageBubble 思考过程渲染", () => {
 });
 
 
+describe("消息排版", () => {
+  it("提问和回答都沿用输入栏的正文宽度，保留有序、嵌套和任务列表语义", () => {
+    render(
+      <>
+        <MessageBubble role="user" content="复习步骤" />
+        <MessageBubble
+          role="assistant"
+          content={"3. 画频谱\n   - 标出正频率\n4. 确定采样率\n\n- [x] 核对单位"}
+        />
+      </>
+    );
+
+    expect(screen.getByText("复习步骤").closest(".composer-column")).toBeTruthy();
+    const ordered = screen.getByText("画频谱").closest("ol");
+    expect(ordered).toHaveAttribute("start", "3");
+    expect(ordered?.closest(".composer-column")).toBeTruthy();
+    expect(screen.getByText("标出正频率").closest("ul")?.closest("ol")).toBe(ordered);
+    expect(screen.getByRole("checkbox")).toBeChecked();
+  });
+
+  it("仅发送附件时保留预览且不显示空白气泡和复制按钮", () => {
+    const { container } = render(
+      <MessageBubble role="user" content="" attachments={[{
+        id: "sample", kind: "image", name: "频谱图.png", mimeType: "image/png", size: 1024,
+        width: 320, height: 160, status: "bound", url: "/sample", thumbnailUrl: "/sample",
+      }]} />
+    );
+    expect(screen.getByRole("button", { name: "查看图片 频谱图.png" })).toBeVisible();
+    expect(container.querySelector(".chat-message-text")).not.toBeVisible();
+    expect(screen.queryByRole("button", { name: "复制消息" })).toBeNull();
+  });
+});
+
 describe("消息操作", () => {
   it("复制用户原文，并在流式结束后提供回复的复制和实际模型", async () => {
     const { rerender } = render(

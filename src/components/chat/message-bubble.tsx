@@ -32,6 +32,7 @@ import { MessageDownloads } from "./message-downloads";
 import { AssistantProcess } from "@/components/chat/assistant-process";
 import { MessageAttachments } from "@/components/chat/message-attachments";
 import type { ChatAttachmentDto } from "@/lib/chat/message-attachments";
+import styles from "./message-bubble.module.css";
 
 interface MessageBubbleProps {
   id?: string;
@@ -193,8 +194,8 @@ function MessageBubbleComponent({
   }
 
   return (
-    <div className="w-full px-3 py-2.5 sm:px-4 md:px-6 md:py-4">
-      <div className="mx-auto w-full max-w-[48rem]">
+    <div className={isUser ? "pt-3 md:pt-4" : "pb-3 pt-1 md:pb-4"}>
+      <div className="composer-column">
         <Message
           role={isUser ? "user" : "assistant"}
           content={content}
@@ -235,15 +236,21 @@ function MessageBubbleComponent({
 
           <div
             ref={markdownRoot}
+            hidden={isUser && !content.trim()}
             className={cn(
               "chat-message-text",
               isUser
-                ? "w-fit max-w-[85%] rounded-[22px] bg-[var(--color-interaction-active)] px-4 py-2.5 sm:max-w-[70%]"
+                ? "w-fit max-w-[85%] rounded-[22px] bg-[var(--color-accent-soft)] px-4 py-2.5 sm:max-w-[70%]"
                 : "w-full"
             )}
           >
             {content ? (
-              <MarkdownContent content={content} isStreaming={isStreaming} intelligentUISlots={isAssistant} />
+              <MarkdownContent
+                className={cn(styles.prose, "message-bubble-wide")}
+                content={content}
+                isStreaming={isStreaming}
+                intelligentUISlots={isAssistant}
+              />
             ) : isStreaming && !showProcess ? (
               <div className="py-1">
                 {toolStatus ? (

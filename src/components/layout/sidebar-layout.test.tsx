@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  prefetch: vi.fn(),
   usePathname: vi.fn(),
 }));
 
 const sidebarWorkspaces = vi.hoisted(() => ({
+  chat: { data: [] as unknown[], isPending: false },
   research: { data: [] as unknown[], isPending: false },
 }));
 
@@ -18,7 +20,7 @@ const profileDialogProps = vi.hoisted(() => ({
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mocks.push }),
+  useRouter: () => ({ push: mocks.push, prefetch: mocks.prefetch }),
   usePathname: mocks.usePathname,
 }));
 vi.mock("next-auth/react", () => ({
@@ -26,7 +28,8 @@ vi.mock("next-auth/react", () => ({
   signOut: vi.fn(),
 }));
 vi.mock("@/lib/hooks/use-conversations", () => ({
-  useConversations: () => ({ data: [], isPending: false }),
+  useConversations: () => sidebarWorkspaces.chat,
+  useRenameConversation: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteConversation: () => ({ mutateAsync: vi.fn() }),
 }));
 vi.mock("@/lib/hooks/use-projects", () => ({
@@ -66,11 +69,13 @@ vi.mock("@/components/search/global-search-dialog", () => ({
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 
 import { Sidebar } from "@/components/layout/sidebar";
+import { onNewChat } from "@/lib/chat/new-chat-event";
 
 describe("main workspace navigation layout", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sidebarWorkspaces.research.data = [];
+    sidebarWorkspaces.chat.data = [];
     mocks.usePathname.mockReturnValue("/chat");
   });
 
@@ -87,6 +92,49 @@ describe("main workspace navigation layout", () => {
     const collapsed = screen.getByRole("list", { name: "工作空间导航" });
     expect(collapsed).toHaveClass("flex-col");
     expect(collapsed).not.toHaveClass("grid");
+  });
+
+  it.each([false, true])("starts a new chat from the navigation with collapsed=%s", (collapsed) => {
+    const onClose = vi.fn();
+    const reset = vi.fn();
+    const unsubscribe = onNewChat(reset);
+    try {
+      render(<Sidebar mobileOpen={false} collapsed={collapsed} onClose={onClose} onExpand={vi.fn()} />);
+      const button = screen.getByRole("button", { name: "新对话" });
+      expect(button).toHaveAttribute("aria-current", "page");
+      expect(screen.queryByText(/点击右上角/)).not.toBeInTheDocument();
+      fireEvent.click(button);
+      expect(reset).toHaveBeenCalledOnce();
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(mocks.push).toHaveBeenCalledWith("/chat");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("highlights only the open conversation and offers its actions without navigating", async () => {
+    const title = "采样频率与频谱混叠";
+    sidebarWorkspaces.chat.data = [{ id: "q1", title, updatedAt: new Date().toISOString() }];
+    mocks.usePathname.mockReturnValue("/chat/q1");
+    render(<Sidebar mobileOpen collapsed={false} onClose={vi.fn()} onExpand={vi.fn()} />);
+    expect(screen.getByRole("link", { name: title })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "新对话" })).not.toHaveAttribute("aria-current");
+    const more = screen.getByRole("button", { name: `「${title}」的更多操作` });
+    fireEvent.keyDown(more, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重命名" }));
+    expect(await screen.findByRole("textbox", { name: "对话标题" })).toHaveValue(title);
+    expect(mocks.push).not.toHaveBeenCalled();
+  });
+
+  it("keeps right-click actions and deletion confirmation for a recent conversation", async () => {
+    const title = "链表与顺序表";
+    sidebarWorkspaces.chat.data = [{ id: "q2", title, updatedAt: new Date().toISOString() }];
+    render(<Sidebar mobileOpen={false} collapsed={false} onClose={vi.fn()} onExpand={vi.fn()} />);
+    fireEvent.contextMenu(screen.getByRole("link", { name: title }));
+    expect(await screen.findByRole("menuitem", { name: "打开对话" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(title);
+    expect(mocks.push).not.toHaveBeenCalled();
   });
 
   it("opens global search from the sidebar button and Command-K", async () => {

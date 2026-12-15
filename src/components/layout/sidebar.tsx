@@ -8,6 +8,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { motion, useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
+import type { ConversationSummary } from "@/lib/api/types";
 import { emitNewChat } from "@/lib/chat/new-chat-event";
 import { BrandWordmark } from "@/components/brand/brand-wordmark";
 import { Button } from "@/components/ui/button";
@@ -72,10 +73,12 @@ import {
 import {
   CalendarCheck2,
   ChevronDown,
+  Ellipsis,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
+  SquarePen,
   UserRound,
 } from "lucide-react";
 import {
@@ -163,7 +166,7 @@ const WORKSPACE_NAV_PILL_SPRING = {
  *  - 按钮保持 relative：pill 在 DOM 中位于列表之前，按钮需定位才能压在 pill 上方
  */
 const WORKSPACE_NAV_BUTTON_CLASS = cn(
-  "relative [&[data-active=true]]:bg-transparent",
+  "relative [&[data-active=true]]:bg-transparent focus-visible:bg-[var(--color-accent-soft)]! focus-visible:outline-none!",
   "text-[var(--color-text-secondary)]",
   // 选中态＝浅灰填充（滑动 pill）+ 文字加深 + 图标强调色，不用实心品牌蓝底。
   "[&[data-active=true]]:text-[var(--color-text-primary)] [&[data-active=true]_svg]:text-[var(--color-accent)] [&[data-active=true]_svg]:opacity-100",
@@ -197,6 +200,7 @@ export function Sidebar({
       : pathname.startsWith("/tools")
         ? "tools"
         : "chat";
+  const isNewChat = pathname === "/chat";
   const reduceMotion = useReducedMotion();
   // 滑动选中指示器：全列表共享一个元素，activeSection 变化后测量目标按钮
   // 的位置并弹簧移动过去；ResizeObserver 让侧边栏宽度动画期间也能跟随。
@@ -230,7 +234,7 @@ export function Sidebar({
     const observer = new ResizeObserver(measure);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [activeSection, learningNavigationVisible, collapsed]);
+  }, [activeSection, isNewChat, learningNavigationVisible, collapsed]);
   const conversationsQuery = useConversations();
   const projectsQuery = useProjects();
   const conversionsQuery = useConversions();
@@ -339,11 +343,17 @@ export function Sidebar({
     setConversionDeleteTarget(conversion);
   }
 
-  function openSection(section: "learning" | "chat" | "projects" | "tools" | "research" | "papers" | "files") {
+  function startNewChat() {
+    onClose();
+    // 首条消息通过 replaceState 更新地址，同路由 push 不一定会重挂载。
+    emitNewChat();
+    router.push("/chat");
+  }
+
+  function openSection(section: "learning" | "projects" | "tools" | "research" | "papers" | "files") {
     onExpand();
     onClose();
     if (section === "learning") router.push("/learning");
-    else if (section === "chat") router.push("/chat");
     else if (section === "projects") router.push("/projects");
     else if (section === "research") router.push("/research");
     else if (section === "papers") router.push("/papers");
@@ -357,12 +367,6 @@ export function Sidebar({
       router.push("/tools");
       return;
     }
-    if (activeSection === "chat") {
-      // 先派发重置事件：URL 被 replaceState 改写时 push("/chat") 不会重挂载
-      emitNewChat();
-      router.push("/chat");
-      return;
-    }
     if (activeSection === "research") {
       router.push("/research?new=1");
       return;
@@ -372,6 +376,31 @@ export function Sidebar({
       return;
     }
     router.push("/projects/new");
+  }
+
+  function conversationActions(
+    conversation: ConversationSummary,
+    Item: typeof DropdownMenuItem | typeof ContextMenuItem
+  ) {
+    return (
+      <>
+        <Item
+          className="min-h-11 lg:pointer-fine:min-h-9"
+          onSelect={() => setConversationRenameTarget(conversation)}
+        >
+          <PageEdit strokeWidth={2} />
+          重命名
+        </Item>
+        <Item
+          className="min-h-11 lg:pointer-fine:min-h-9"
+          variant="destructive"
+          onSelect={() => setConversationDeleteTarget(conversation)}
+        >
+          <Trash strokeWidth={2} />
+          删除
+        </Item>
+      </>
+    );
   }
 
   function projectDestination(projectId: string) {
@@ -525,6 +554,8 @@ export function Sidebar({
           </button>
         </SidebarHeader>
 
+        {/* 短屏让主导航与历史一起滚动，首尾的搜索和账户入口固定。 */}
+        <div className="no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain">
         <SidebarGroup
           className="mx-2 mb-1 mt-1 w-auto shrink-0 p-0"
           ref={workspaceNavRef}
@@ -546,6 +577,22 @@ export function Sidebar({
             />
           )}
           <SidebarMenu aria-label="工作空间导航" className="gap-0.5">
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                type="button"
+                onClick={startNewChat}
+                isActive={isNewChat}
+                className={cn(WORKSPACE_NAV_BUTTON_CLASS, "h-11 font-normal lg:h-9", collapsed && "lg:justify-center lg:px-0")}
+                aria-current={isNewChat ? "page" : undefined}
+                aria-label="新对话"
+                title={collapsed ? "新对话" : undefined}
+              >
+                <SquarePen strokeWidth={1.8} aria-hidden />
+                <span className={cn("whitespace-nowrap", collapsed && "lg:hidden")}>
+                  新对话
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
             {learningNavigationVisible && (
               <SidebarMenuItem>
                 <SidebarMenuButton
@@ -574,21 +621,6 @@ export function Sidebar({
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )}
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                type="button"
-                onClick={() => openSection("chat")}
-                isActive={activeSection === "chat"}
-                className={cn(WORKSPACE_NAV_BUTTON_CLASS, "h-11 font-normal lg:h-9", collapsed && "lg:justify-center lg:px-0")}
-                aria-current={activeSection === "chat" ? "page" : undefined}
-                title={collapsed ? "展开聊天" : undefined}
-              >
-                <ChatLines strokeWidth={1.8} />
-                <span className={cn("whitespace-nowrap", collapsed && "lg:hidden")}>
-                  聊天
-                </span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
                 type="button"
@@ -665,7 +697,8 @@ export function Sidebar({
 
         <div
           className={cn(
-            "flex min-w-64 flex-1 flex-col overflow-hidden",
+            "flex min-w-[min(16rem,85vw)] flex-1 flex-col overflow-hidden",
+            collapsed && !mobileOpen ? "min-h-0" : "[@media(max-height:38rem)]:flex-none",
             "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none",
             collapsed
               ? "lg:pointer-events-none lg:-translate-x-3 lg:opacity-0"
@@ -677,7 +710,7 @@ export function Sidebar({
           {activeSection !== "learning" && <>
           <SidebarGroup className="shrink-0 px-2 pb-1 pt-1">
             <div className="flex items-center justify-between gap-1">
-              <SidebarGroupLabel className="h-7 px-2 pb-0 text-[11px] font-normal uppercase tracking-[0.06em]">
+              <SidebarGroupLabel className="h-8 px-2 pb-0 text-xs font-medium text-[var(--color-text-tertiary)]">
                 {activeSection === "chat"
                   ? "最近对话"
                   : activeSection === "research"
@@ -688,26 +721,26 @@ export function Sidebar({
                     ? "最近转换"
                     : "最近项目"}
               </SidebarGroupLabel>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={createItem}
-                className="shrink-0 rounded-full"
-                aria-label={
-                  activeSection === "chat"
-                    ? "新对话"
-                    : activeSection === "research"
+              {activeSection !== "chat" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={createItem}
+                  className="shrink-0 rounded-full"
+                  aria-label={
+                    activeSection === "research"
                       ? "新建研究"
-                    : activeSection === "papers"
-                      ? "新建论文"
-                    : activeSection === "tools"
-                      ? "新转换"
-                      : "新建项目"
-                }
-              >
-                <Plus strokeWidth={2} />
-              </Button>
+                      : activeSection === "papers"
+                        ? "新建论文"
+                        : activeSection === "tools"
+                          ? "新转换"
+                          : "新建项目"
+                  }
+                >
+                  <Plus strokeWidth={2} />
+                </Button>
+              )}
             </div>
           </SidebarGroup>
 
@@ -723,73 +756,67 @@ export function Sidebar({
               </div>
             ) : activeSection === "chat" ? (
               conversations.length > 0 ? (
-                <SidebarMenu className="gap-0.5">
+                <SidebarMenu aria-label="最近对话" className="gap-0.5">
                   {conversations.map((conversation) => (
                     <HoverCard key={conversation.id}>
                       <ContextMenu>
-                      <ContextMenuTrigger asChild>
-                        <SidebarMenuItem>
-                          <SidebarMenuButton asChild isActive={activeConversationId === conversation.id}>
-                            <HoverCardTrigger asChild>
-                            <Link href={`/chat/${conversation.id}`} prefetch={false} onMouseEnter={() => router.prefetch(`/chat/${conversation.id}`)} onFocus={() => router.prefetch(`/chat/${conversation.id}`)} onClick={onClose}>
-                              <ChatLines strokeWidth={2} />
-                              <span>{conversation.title}</span>
-                            </Link>
-                            </HoverCardTrigger>
-                          </SidebarMenuButton>
-                          <SidebarMenuAction
-                            type="button"
-                            showOnHover
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setConversationRenameTarget(conversation);
+                        <ContextMenuTrigger asChild>
+                          <SidebarMenuItem className="group min-w-0">
+                            <SidebarMenuButton
+                              asChild
+                              isActive={activeConversationId === conversation.id}
+                              className={cn(
+                                "h-11 pr-12 text-[var(--color-text-secondary)] transition-colors lg:pointer-fine:h-9 lg:pointer-fine:pr-10",
+                                "group-hover/menu-item:bg-[var(--color-interaction-hover)]",
+                                "focus-visible:bg-[var(--color-accent-soft)]! focus-visible:text-[var(--color-text-primary)] focus-visible:outline-none!"
+                              )}
+                            >
+                              <HoverCardTrigger asChild>
+                                <Link
+                                  href={`/chat/${conversation.id}`}
+                                  aria-current={activeConversationId === conversation.id ? "page" : undefined}
+                                  prefetch={false}
+                                  onMouseEnter={() => router.prefetch(`/chat/${conversation.id}`)}
+                                  onFocus={() => router.prefetch(`/chat/${conversation.id}`)}
+                                  onClick={onClose}
+                                >
+                                  <span>{conversation.title}</span>
+                                </Link>
+                              </HoverCardTrigger>
+                            </SidebarMenuButton>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger
+                                aria-label={`「${conversation.title}」的更多操作`}
+                                className={cn(
+                                  "row-control absolute right-0 top-1/2 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-md lg:pointer-fine:right-1 lg:pointer-fine:size-7",
+                                  "text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-interaction-active)] hover:text-[var(--color-text-primary)]",
+                                  "focus-visible:bg-[var(--color-accent-soft)] focus-visible:outline-none! data-[state=open]:bg-[var(--color-interaction-active)]"
+                                )}
+                              >
+                                <Ellipsis size={17} strokeWidth={2} aria-hidden />
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="min-w-36">
+                                {conversationActions(conversation, DropdownMenuItem)}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </SidebarMenuItem>
+                        </ContextMenuTrigger>
+                        <ContextMenuContent className="min-w-36">
+                          <ContextMenuItem
+                            className="min-h-11 lg:pointer-fine:min-h-9"
+                            onSelect={() => {
+                              onClose();
+                              router.push(`/chat/${conversation.id}`);
                             }}
-                            className="right-7"
-                            aria-label={`重命名「${conversation.title}」`}
                           >
-                            <PageEdit strokeWidth={2} />
-                          </SidebarMenuAction>
-                          <SidebarMenuAction
-                            type="button"
-                            showOnHover
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setConversationDeleteTarget(conversation);
-                            }}
-                            className="hover:text-destructive"
-                            aria-label={`删除「${conversation.title}」`}
-                          >
-                            <Trash strokeWidth={2} />
-                          </SidebarMenuAction>
-                        </SidebarMenuItem>
-                      </ContextMenuTrigger>
-                      <ContextMenuContent className="min-w-36">
-                        <ContextMenuItem
-                          onSelect={() => {
-                            onClose();
-                            router.push(`/chat/${conversation.id}`);
-                          }}
-                        >
-                          <ChatLines strokeWidth={2} />
-                          打开对话
-                        </ContextMenuItem>
-                        <ContextMenuItem
-                          onSelect={() => setConversationRenameTarget(conversation)}
-                        >
-                          <PageEdit strokeWidth={2} />
-                          重命名
-                        </ContextMenuItem>
-                        <ContextMenuItem
-                          variant="destructive"
-                          onSelect={() => setConversationDeleteTarget(conversation)}
-                        >
-                          <Trash strokeWidth={2} />
-                          删除
-                        </ContextMenuItem>
-                      </ContextMenuContent>
+                            <ChatLines strokeWidth={2} />
+                            打开对话
+                          </ContextMenuItem>
+                          {conversationActions(conversation, ContextMenuItem)}
+                        </ContextMenuContent>
                       </ContextMenu>
                       <HoverCardContent side="right" align="start" className="w-60">
-                        <p className="truncate text-sm font-medium text-[var(--color-text-primary)]">
+                        <p className="wrap-anywhere text-sm font-medium text-[var(--color-text-primary)]">
                           {conversation.title}
                         </p>
                         <dl className="mt-2 space-y-1 text-xs text-[var(--color-text-secondary)]">
@@ -807,10 +834,8 @@ export function Sidebar({
                   ))}
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-tertiary)]">
-                  暂无对话记录
-                  <br />
-                  点击右上角 + 开始聊天
+                <p className="px-2 py-2 text-sm text-[var(--color-text-tertiary)]">
+                  暂无对话
                 </p>
               )
             ) : activeSection === "research" ? (
@@ -979,6 +1004,7 @@ export function Sidebar({
             )}
           </SidebarContent>
           </>}
+        </div>
         </div>
 
         <SidebarFooter

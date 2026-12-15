@@ -1,0 +1,21 @@
+/* 消息外层控制上下留白，保留正文各段之间的间距。 */
+.prose > :first-child {
+  margin-block-start: 0;
+}
+
+.prose > :last-child {
+  margin-block-end: 0;
+}
+
+/* Tailwind 的重置会清除 Markdown 列表标记。交互组件保留自己的列表样式。 */
+.prose ul:not(:where([data-intelligent-ui] *)) {
+  list-style-type: disc;
+}
+
+.prose ol:not(:where([data-intelligent-ui] *)) {
+  list-style-type: decimal;
+}
+
+.prose li:has(> input[type="checkbox"]):not(:where([data-intelligent-ui] *)) {
+  list-style-type: none;
+}

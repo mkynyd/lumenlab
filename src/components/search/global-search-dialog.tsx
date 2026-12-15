@@ -16,7 +16,7 @@ import {
   Xmark,
 } from "iconoir-react";
 import { FileKindIcon } from "@/components/files/file-kind-icon";
-import { Spinner } from "@/components/ui/spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogClose,
@@ -24,6 +24,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useConversations } from "@/lib/hooks/use-conversations";
 import { useGlobalSearch } from "@/lib/hooks/use-global-search";
 import type {
   GlobalSearchResult,
@@ -48,21 +49,25 @@ const TYPE_LABEL: Record<GlobalSearchResultType, string> = {
   project: "项目",
 };
 
+function optionId(result: GlobalSearchResult) {
+  return `global-search-result-${result.type}-${result.id}`;
+}
+
 function resultIcon(result: GlobalSearchResult) {
   if (result.type === "conversation") {
-    return <ChatLines width={22} height={22} strokeWidth={1.8} />;
+    return <ChatLines width={20} height={20} strokeWidth={1.8} />;
   }
   if (result.type === "project") {
-    return <Folder width={22} height={22} strokeWidth={1.8} />;
+    return <Folder width={20} height={20} strokeWidth={1.8} />;
   }
   if (result.type === "image") {
-    return <MediaImage width={22} height={22} strokeWidth={1.8} />;
+    return <MediaImage width={20} height={20} strokeWidth={1.8} />;
   }
   return (
     <FileKindIcon
       mimeType={result.mimeType || "application/octet-stream"}
       originalName={result.title}
-      size={22}
+      size={20}
     />
   );
 }
@@ -106,114 +111,142 @@ export function GlobalSearchDialog({
 }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeTab, setActiveTab] = useState<SearchTab>("all");
   const [activeIndex, setActiveIndex] = useState(0);
-  const searchQuery = useGlobalSearch(debouncedQuery, open);
+  const trimmedQuery = query.trim();
+  const showRecent = !trimmedQuery;
+  const waiting = !showRecent && trimmedQuery !== debouncedQuery;
+  const history = useConversations();
+  const search = useGlobalSearch(debouncedQuery, open && !showRecent && !waiting);
+  const source = showRecent ? history : search;
+  const loading = waiting || source.isLoading;
+  const failed = !loading && source.isError && !source.data;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query), 180);
+    if (!open || !trimmedQuery) return;
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmedQuery), 180);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [open, trimmedQuery]);
 
-  useEffect(() => {
-    if (!open) return;
-    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [open]);
-
-  const results = useMemo(() => {
-    const all = searchQuery.data?.results || [];
+  const results = useMemo<GlobalSearchResult[]>(() => {
+    if (showRecent) {
+      // /api/conversations 已按更新时间倒序，和侧栏共用同一份缓存。
+      return (history.data ?? []).slice(0, 6).map(({ id, title, updatedAt }) => ({
+        id,
+        type: "conversation",
+        title,
+        subtitle: null,
+        snippet: null,
+        href: `/chat/${id}`,
+        updatedAt,
+      }));
+    }
+    // 防抖期间旧结果不可见，也不能被回车选中。
+    if (waiting || search.data?.query !== trimmedQuery) return [];
+    const all = search.data.results;
     return activeTab === "all"
-      ? all
-          .slice()
-          .sort(
-            (left, right) =>
-              new Date(right.updatedAt).getTime() -
-              new Date(left.updatedAt).getTime()
-          )
+      ? all.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       : all.filter((result) => result.type === activeTab);
-  }, [activeTab, searchQuery.data?.results]);
+  }, [showRecent, history.data, waiting, search.data, trimmedQuery, activeTab]);
+  const selectedIndex = Math.min(activeIndex, Math.max(results.length - 1, 0));
+  const selected = results[selectedIndex];
+
+  function changeQuery(value: string) {
+    setQuery(value);
+    setActiveIndex(0);
+    if (!value.trim()) {
+      setDebouncedQuery("");
+      setActiveTab("all");
+    }
+  }
 
   function openResult(result: GlobalSearchResult) {
+    opener.current = null;
     onOpenChange(false);
     router.push(result.href);
   }
 
   function handleInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "ArrowDown") {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || !selected) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((current) => Math.min(current + 1, results.length - 1));
-    } else if (event.key === "ArrowUp") {
+      const next = event.key === "ArrowDown"
+        ? Math.min(selectedIndex + 1, results.length - 1)
+        : Math.max(selectedIndex - 1, 0);
+      setActiveIndex(next);
+      document.getElementById(optionId(results[next]))?.scrollIntoView?.({ block: "nearest" });
+    } else if (event.key === "Enter") {
       event.preventDefault();
-      setActiveIndex((current) => Math.max(current - 1, 0));
-    } else if (event.key === "Enter" && results[activeIndex]) {
-      event.preventDefault();
-      openResult(results[activeIndex]);
+      openResult(selected);
     }
   }
-
-  const trimmedQuery = query.trim();
-  const waitingForDebounce = trimmedQuery !== debouncedQuery.trim();
-  const loading = waitingForDebounce || searchQuery.isFetching;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
         className={cn(
-          "inset-x-0 bottom-0 top-auto max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-b-none rounded-t-[22px] border-x-0 border-b-0 bg-[var(--color-panel)] p-0 shadow-[var(--shadow-dialog)] md:left-1/2 md:w-[min(46rem,calc(100vw-2rem))] md:max-w-[46rem] md:-translate-x-1/2 md:translate-y-0 md:rounded-[22px] md:border",
-          trimmedQuery
-            ? "h-[min(82dvh,42rem)] md:top-[12vh] md:h-[min(72vh,42rem)]"
-            : "h-auto md:bottom-auto md:top-[18vh]"
+          "bottom-0 left-0 top-auto flex max-h-[min(82dvh,42rem)] max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-b-none rounded-t-[22px] bg-[var(--color-panel)] p-0 sm:max-w-none",
+          "md:bottom-auto md:left-1/2 md:top-[15dvh] md:max-h-[min(72dvh,42rem)] md:max-w-[44rem] md:-translate-x-1/2 md:rounded-[22px]",
+          "[&_button:focus-visible]:outline-none!",
+          showRecent ? "h-auto" : "h-[min(82dvh,42rem)] md:h-auto"
         )}
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          inputRef.current?.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          opener.current?.focus({ preventScroll: true });
+          changeQuery("");
+        }}
       >
         <DialogTitle className="sr-only">全局搜索</DialogTitle>
         <DialogDescription className="sr-only">
           搜索你的对话、图片、文档和项目
         </DialogDescription>
 
-        <div className="flex h-16 shrink-0 items-center gap-3 px-4 sm:px-6">
+        <div className="group flex h-16 shrink-0 items-center gap-2 pl-5 pr-2 sm:gap-3 sm:pl-6 sm:pr-4">
           <Search
             width={21}
             height={21}
             strokeWidth={1.8}
-            className="shrink-0 text-[var(--color-text-tertiary)]"
+            className="shrink-0 text-[var(--color-text-tertiary)] group-has-[input:focus-visible]:text-[var(--color-accent)]"
           />
           <input
             ref={inputRef}
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setActiveIndex(0);
-            }}
+            onChange={(event) => changeQuery(event.target.value)}
             onKeyDown={handleInputKeyDown}
             placeholder="搜索对话、资料和项目"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="true"
             aria-label="全局搜索"
             aria-controls="global-search-results"
-            aria-activedescendant={
-              results[activeIndex]
-                ? `global-search-result-${results[activeIndex].type}-${results[activeIndex].id}`
-                : undefined
-            }
-            className="min-w-0 flex-1 bg-transparent text-base font-medium text-[var(--color-text-primary)] outline-none placeholder:font-normal placeholder:text-[var(--color-text-tertiary)]"
+            aria-activedescendant={selected ? optionId(selected) : undefined}
+            className="min-w-0 flex-1 bg-transparent text-base text-[var(--color-text-primary)] caret-[var(--color-accent)] outline-none! placeholder:text-[var(--color-text-secondary)]"
           />
           {trimmedQuery && (
             <button
               type="button"
-              onClick={() => setQuery("")}
-              className="h-9 shrink-0 rounded-[var(--radius-sm)] px-2.5 text-sm text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)]"
+              onClick={() => {
+                changeQuery("");
+                inputRef.current?.focus();
+              }}
+              className="h-11 shrink-0 rounded-md px-2.5 text-sm text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:bg-[var(--color-accent-soft)] md:h-9"
             >
               清除
             </button>
           )}
-          <span className="h-6 w-px bg-[var(--color-border-light)]" aria-hidden />
           <DialogClose asChild>
             <button
               type="button"
-              className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)]"
+              className="flex size-11 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:bg-[var(--color-accent-soft)] md:size-9"
               aria-label="关闭全局搜索"
             >
               <Xmark width={20} height={20} strokeWidth={2} />
@@ -221,130 +254,113 @@ export function GlobalSearchDialog({
           </DialogClose>
         </div>
 
-        <div
-          className="flex shrink-0 gap-1 overflow-x-auto px-4 pb-3 sm:px-6"
-          role="tablist"
-          aria-label="搜索类型"
-        >
-          {TABS.map((tab) => {
-            const selected = activeTab === tab.id;
-            return (
+        {showRecent ? (
+          <h2 className="shrink-0 px-5 pb-2 pt-1 text-sm text-[var(--color-text-secondary)] sm:px-6">
+            最近对话
+          </h2>
+        ) : (
+          <div
+            className="flex shrink-0 gap-1 overflow-x-auto px-3 pb-2"
+            role="tablist"
+            aria-label="搜索类型"
+          >
+            {TABS.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
-                aria-selected={selected}
+                aria-selected={activeTab === tab.id}
                 onClick={() => {
                   setActiveTab(tab.id);
                   setActiveIndex(0);
+                  inputRef.current?.focus();
                 }}
                 className={cn(
-                  "h-9 shrink-0 rounded-full px-4 text-sm transition-colors focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)]",
-                  selected
+                  "h-11 flex-1 whitespace-nowrap rounded-md px-2 text-sm transition-colors focus-visible:bg-[var(--color-accent-soft)] focus-visible:text-[var(--color-accent)] md:h-9 md:flex-none md:px-4",
+                  activeTab === tab.id
                     ? "bg-[var(--color-interaction-active)] font-medium text-[var(--color-text-primary)]"
                     : "text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]"
                 )}
               >
                 {tab.label}
               </button>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+        )}
 
         <div
+          key={`${trimmedQuery}:${activeTab}`}
           id="global-search-results"
           role="listbox"
-          aria-label="搜索结果"
-          className={cn(
-            "min-h-0 overflow-y-auto px-3 pb-4 sm:px-5",
-            trimmedQuery ? "flex-1" : "shrink-0"
-          )}
+          aria-label={showRecent ? "最近对话" : "搜索结果"}
+          aria-busy={Boolean(loading)}
+          className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-3"
         >
-          {!trimmedQuery ? (
-            <div className="flex h-full min-h-52 flex-col items-center justify-center px-6 text-center">
-              <Search
-                width={32}
-                height={32}
-                strokeWidth={1.5}
-                className="mb-4 text-[var(--color-text-tertiary)]"
-              />
-              <p className="text-sm font-medium text-[var(--color-text-primary)]">
-                搜索你的 LumenLab
-              </p>
-              <p className="mt-1.5 max-w-sm text-xs leading-5 text-[var(--color-text-tertiary)]">
-                可检索对话内容、项目名称，以及资料文件名与已解析正文
-              </p>
+          {loading ? (
+            <div role="status" className="space-y-6 p-4">
+              <span className="sr-only">{showRecent ? "正在加载最近对话" : "正在搜索"}</span>
+              <Skeleton className="h-4 w-2/3 motion-reduce:animate-none" />
+              <Skeleton className="h-4 w-1/2 motion-reduce:animate-none" />
+              <Skeleton className="h-4 w-3/4 motion-reduce:animate-none" />
             </div>
-          ) : loading && results.length === 0 ? (
-            <div className="flex h-40 items-center justify-center" role="status">
-              <Spinner className="text-[var(--color-text-tertiary)]" />
-              <span className="sr-only">正在搜索</span>
-            </div>
-          ) : searchQuery.isError ? (
-            <div className="flex h-40 flex-col items-center justify-center text-center">
-              <p className="text-sm text-[var(--color-text-primary)]">搜索暂时不可用</p>
+          ) : failed ? (
+            <div className="flex h-28 items-center justify-center gap-2" role="status">
+              <p className="text-sm text-[var(--color-text-secondary)]">
+                {showRecent ? "最近对话加载失败" : "搜索暂时不可用"}
+              </p>
               <button
                 type="button"
-                onClick={() => void searchQuery.refetch()}
-                className="mt-2 rounded-[var(--radius-sm)] px-3 py-2 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] focus-visible:outline-none focus-visible:bg-[var(--color-accent-soft)]"
+                onClick={() => void source.refetch()}
+                className="rounded-md px-3 py-3 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] focus-visible:bg-[var(--color-accent-soft)]"
               >
                 重试
               </button>
             </div>
           ) : results.length === 0 ? (
-            <div className="flex h-40 flex-col items-center justify-center px-5 text-center">
-              <p className="text-sm text-[var(--color-text-primary)]">
-                没有找到“{trimmedQuery}”
-              </p>
-              <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">
-                试试更短的关键词或切换到“全部”
-              </p>
-            </div>
+            <p role="status" className="flex min-h-28 items-center justify-center px-4 py-6 text-center text-sm text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+              {showRecent ? "暂无最近对话" : `没有找到“${trimmedQuery}”`}
+            </p>
           ) : (
-            <div className="space-y-1">
-              {results.map((result, index) => (
-                <button
-                  key={`${result.type}-${result.id}`}
-                  id={`global-search-result-${result.type}-${result.id}`}
-                  type="button"
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  onPointerMove={() => setActiveIndex(index)}
-                  onClick={() => openResult(result)}
-                  className={cn(
-                    "group flex w-full items-center gap-3 rounded-[var(--radius-lg)] px-3 py-3 text-left transition-colors focus-visible:outline-none",
-                    index === activeIndex
-                      ? "bg-[var(--color-interaction-active)]"
-                      : "hover:bg-[var(--color-surface-hover)] focus-visible:bg-[var(--color-surface-hover)]"
-                  )}
-                >
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-[var(--color-project-control)] text-[var(--color-text-secondary)]">
-                    {resultIcon(result)}
+            results.map((result, index) => (
+              <button
+                key={optionId(result)}
+                id={optionId(result)}
+                type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={index === selectedIndex}
+                onPointerMove={() => setActiveIndex(index)}
+                onClick={() => openResult(result)}
+                className={cn(
+                  "flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors",
+                  index === selectedIndex
+                    ? "bg-[var(--color-interaction-active)]"
+                    : "hover:bg-[var(--color-surface-hover)]"
+                )}
+              >
+                <span className="shrink-0 text-[var(--color-text-secondary)]">
+                  {resultIcon(result)}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-[var(--color-text-primary)]">
+                    {showRecent ? result.title : <HighlightedText text={result.title} query={trimmedQuery} />}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-[var(--color-text-primary)]">
-                      <HighlightedText text={result.title} query={trimmedQuery} />
-                    </span>
-                    <span className="mt-0.5 block truncate text-xs text-[var(--color-text-tertiary)]">
+                  {!showRecent && (
+                    <span className="mt-0.5 block truncate text-xs text-[var(--color-text-secondary)]">
                       {result.snippet ? (
                         <HighlightedText text={result.snippet} query={trimmedQuery} />
                       ) : (
                         result.subtitle || TYPE_LABEL[result.type]
                       )}
                     </span>
-                  </span>
-                  <span className="shrink-0 pl-2 text-xs text-[var(--color-text-tertiary)]">
-                    {formatResultDate(result.updatedAt)}
-                  </span>
-                </button>
-              ))}
-            </div>
+                  )}
+                </span>
+                <time dateTime={result.updatedAt} className="shrink-0 text-xs tabular-nums text-[var(--color-text-secondary)]">
+                  {formatResultDate(result.updatedAt)}
+                </time>
+              </button>
+            ))
           )}
-        </div>
-
-        <div className="hidden h-9 shrink-0 items-center justify-between border-t border-[var(--color-border-light)] px-6 text-[11px] text-[var(--color-text-tertiary)] sm:flex">
-          <span>↑↓ 选择 · Enter 打开</span>
-          <span>Esc 关闭</span>
         </div>
       </DialogContent>
     </Dialog>

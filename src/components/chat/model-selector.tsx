@@ -190,9 +190,10 @@ export function ModelSelector({
           </Button>
         </PopoverTrigger>
         <PopoverContent
-          align="start"
+          align="end"
+          collisionPadding={12}
           side={compact ? "top" : "bottom"}
-          sideOffset={8}
+          sideOffset={16}
           aria-label="模型与思考深度"
           className="chat-composer-popover w-[19rem] max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-[16px] p-2.5"
         >
