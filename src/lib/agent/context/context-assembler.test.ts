@@ -59,6 +59,17 @@ describe("PrismaContextAssembler", () => {
     );
   });
 
+  it("rejects a whole semester selection if even its final file is unavailable", async () => {
+    const selectedFileIds = Array.from({ length: 191 }, (_, i) => `file-${i}`);
+    mocks.fileFindMany.mockResolvedValue(selectedFileIds.slice(0, -1).map((id) => ({ id })));
+    await expect(new PrismaContextAssembler().assemble({
+      userId: "user-1", projectId: "project-1", selectedFileIds,
+    })).rejects.toThrow("部分文件不存在或不属于当前项目");
+    expect(mocks.fileFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId: "user-1", projectId: "project-1", id: { in: selectedFileIds } },
+    }));
+  });
+
   it("rejects selected files outside a project", async () => {
     await expect(
       new PrismaContextAssembler().assemble({

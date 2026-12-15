@@ -23,6 +23,22 @@ describe("parseChatRequest", () => {
     expect(resolveModel).not.toHaveBeenCalled();
   });
 
+  it.each([191, 500, 501])("accepts the full project selection or rejects it atomically (%i files)", async (size) => {
+    const selectedFileIds = Array.from({ length: size }, (_, i) => `file-${i}`);
+    const request = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...validBody, projectId: "project", selectedFileIds }),
+    });
+    if (size > 500) {
+      await expect(parseChatRequest(request)).rejects.toThrow("最多选择 500");
+      return;
+    }
+    const parsed = await parseChatRequest(request);
+    const run = mapAgentRunInput({ userId: "user", parsed, signal: request.signal });
+    expect(run.capabilities.selectedFileIds).toEqual(selectedFileIds);
+  });
+
   it("maps the existing JSON body and applies validator defaults", async () => {
     const request = new Request("http://localhost/api/chat", {
       method: "POST",

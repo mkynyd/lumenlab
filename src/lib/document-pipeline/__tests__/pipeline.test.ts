@@ -1,10 +1,13 @@
 // @vitest-environment node
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import JSZip from "jszip";
 import { DocumentPipeline } from "../pipeline";
 import * as mineru from "@/lib/parse/mineru";
 
-vi.mock("@/lib/parse/mineru");
+vi.mock("@/lib/parse/mineru", async (original) => ({
+  ...await original<typeof mineru>(), parseFileWithMinerU: vi.fn(),
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -27,6 +30,27 @@ function makeInput(
 }
 
 describe("DocumentPipeline", () => {
+  it("recovers slide numbers on 401 and scopes the cooldown to the rejected token", async () => {
+    const deck = new JSZip();
+    deck.file("ppt/slides/slide1.xml", "<a:p><a:t>能量</a:t></a:p>");
+    deck.file("ppt/slides/slide2.xml", "<a:p><a:t>功率</a:t></a:p>");
+    const input = makeInput("slides.pptx", "application/octet-stream", await deck.generateAsync({ type: "nodebuffer" }), { mineru: "expired" });
+    vi.mocked(mineru.parseFileWithMinerU).mockRejectedValueOnce(new mineru.MinerUError(401, "unauthorized"));
+    for (let i = 0; i < 2; i++) {
+      const result = await new DocumentPipeline().run(input);
+      expect(result.metadata.parser).toBe("office-local");
+      expect(result.blocks.map(b => b.pageNumber)).toEqual([1, 2]);
+      expect(result.metadata.parseWarnings.join("")).toContain("鉴权失败");
+    }
+    expect(mineru.parseFileWithMinerU).toHaveBeenCalledTimes(1);
+    const failure = new mineru.MinerUError(500, "cloud failure");
+    vi.mocked(mineru.parseFileWithMinerU).mockRejectedValueOnce(failure);
+    await expect(new DocumentPipeline().run({ ...input, apiKeys: { mineru: "rotated" } })).rejects.toBe(failure);
+    const denied = new mineru.MinerUError(401, "rejected");
+    vi.mocked(mineru.parseFileWithMinerU).mockRejectedValueOnce(denied);
+    await expect(new DocumentPipeline().run({ ...input, filename: "slides.pdf" })).rejects.toBe(denied);
+  });
+
   it("parses a text file without vision", async () => {
     const pipeline = new DocumentPipeline();
     const result = await pipeline.run(makeInput("note.md", "text/markdown", Buffer.from("Hello world")));

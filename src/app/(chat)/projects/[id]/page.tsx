@@ -484,7 +484,10 @@ export default function ProjectDetailPage() {
 
   async function sendOrQueue(input: SendMessageInput) {
     if (hasParsingFiles) {
-      setPendingMessageQueue((current) => [...current, input]);
+      setPendingMessageQueue((current) => [
+        ...current,
+        { ...input, selectedFileIds: selectedFileIdList },
+      ]);
       setFileMessage("文件解析中，请稍候...");
       return;
     }

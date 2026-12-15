@@ -91,6 +91,25 @@ describe("useChat conversation URL sync", () => {
     expect(fetchMock.mock.calls).toHaveLength(1);
   });
 
+  it("sends all 191 selected IDs and keeps queued selections when the sidebar changes", async () => {
+    stubChatFetch("project-chat");
+    const selectedFileIds = Array.from({ length: 191 }, (_, i) => `file-${i}`);
+    const { result, rerender } = renderHook(
+      (ids: string[]) => useChat({ projectId: "project", selectedFileIds: ids }),
+      { initialProps: selectedFileIds, wrapper: createWrapper() }
+    );
+    await waitFor(() => expect(result.current.modelBlockedReason).toBeUndefined());
+    await act(async () => { await result.current.sendMessage("复习资料"); });
+    rerender([]);
+    await act(async () => {
+      await result.current.sendMessage({ content: "考点", isQuickTask: true, selectedFileIds });
+    });
+    const ids = vi.mocked(fetch).mock.calls
+      .filter(([url]) => url === "/api/chat")
+      .map(([, init]) => JSON.parse(String(init?.body)).selectedFileIds);
+    expect(ids).toEqual([selectedFileIds, selectedFileIds]);
+  });
+
   it("acknowledges acceptance before the response stream completes and never serializes the callback", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     let requestBody = "";

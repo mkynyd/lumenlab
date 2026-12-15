@@ -78,6 +78,8 @@ export interface SendMessageInput {
   onAccepted?: () => void;
   content: string;
   hiddenPrompt?: string;
+  /** Retain the selection from the time a project message was queued. */
+  selectedFileIds?: string[];
   attachments?: FileAttachment[];
   webSearchActive?: boolean;
   manualSkillId?: string;
@@ -361,7 +363,7 @@ export function useChat(options: UseChatOptions = {}) {
           thinkingEnabled: true,
           reasoningEffort,
           projectId: options.projectId,
-          selectedFileIds: options.selectedFileIds,
+          selectedFileIds: input.selectedFileIds ?? options.selectedFileIds,
           mode: options.mode,
           webSearchActive: input.webSearchActive,
           manualSkillId: input.manualSkillId,

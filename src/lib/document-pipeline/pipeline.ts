@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { MinerUError } from "@/lib/parse/mineru";
 import type {
   DocumentBlock,
   DocumentParser,
@@ -22,6 +24,34 @@ export interface PipelineResult {
   assets: ParsedAsset[];
 }
 
+// Avoid repeating the same rejected authentication for every deck in a batch.
+// Only the credential fingerprint is cached. Rotation takes effect immediately.
+const deniedUntil = new Map<string, number>();
+
+async function parseDocument(parser: DocumentParser, input: ParseInput, onProgress?: ProgressCallback) {
+  const local = new LocalOfficeParser();
+  const fallback = { ...input, apiKeys: {} };
+  if (!(parser instanceof MinerUParser) || !input.apiKeys.mineru || !local.canParse(fallback)) {
+    return parser.parse(input, onProgress);
+  }
+
+  const key = createHash("sha256").update(input.apiKeys.mineru).digest("hex");
+  if ((deniedUntil.get(key) ?? 0) <= Date.now()) {
+    try {
+      return await parser.parse(input, onProgress);
+    } catch (error) {
+      if (!(error instanceof MinerUError) || error.code !== 401) throw error;
+      if (deniedUntil.size >= 128) deniedUntil.clear();
+      deniedUntil.set(key, Date.now() + 60_000);
+    }
+  }
+
+  const result = await local.parse(fallback);
+  if (!result.blocks.length) throw new Error("云解析鉴权失败，本地未能提取 Office 内容");
+  result.metadata.parseWarnings.push("云解析鉴权失败，已使用本地 Office 解析，请核对图片和嵌入公式");
+  return result;
+}
+
 export class DocumentPipeline {
   // 任务 05：独立图片解析器与逐图视觉分析已删除；文档内图片仅保留
   // 原始资源（FileAssetResource），由最终多模态模型按引用消费。
@@ -44,7 +74,7 @@ export class DocumentPipeline {
       throw new Error(`不支持的文件类型: .${ext || input.mimeType}`);
     }
 
-    const parseResult = await parser.parse(input, onProgress);
+    const parseResult = await parseDocument(parser, input, onProgress);
 
     const content = renderDocumentToMarkdown(parseResult.blocks);
     const completedAt = new Date().toISOString();

@@ -3,6 +3,9 @@ import { normalizeEmail, parseLoginIdentifier } from "@/lib/auth/identifier";
 import { USER_SELECTABLE_CHAT_MODELS, REASONING_EFFORT_LEVELS, DEFAULT_CHAT_MODEL, isUserSelectableChatModel } from "@/lib/chat/model-catalog";
 import { EXECUTION_PROFILES } from "@/lib/models/router";
 
+// 已入库的项目资料仅传 ID，与单批上传文件数独立。超限整次拒绝，避免缩小或放宽选区。
+const MAX_SELECTED_PROJECT_FILES = 500;
+
 export const sendMessageSchema = z.object({
   clientRunKey: z.string().uuid().optional(),
   conversationId: z.string().optional(),
@@ -17,7 +20,9 @@ export const sendMessageSchema = z.object({
   reasoningEffort: z.enum(REASONING_EFFORT_LEVELS).default("high"),
   // Project context (optional — preserves backward compatibility)
   projectId: z.string().optional(),
-  selectedFileIds: z.array(z.string().min(1).max(100)).max(50).optional(),
+  selectedFileIds: z.array(z.string().min(1).max(100))
+    .max(MAX_SELECTED_PROJECT_FILES, `每次对话最多选择 ${MAX_SELECTED_PROJECT_FILES} 份项目资料`)
+    .optional(),
   mode: z.enum(["experiment", "review", "coding", "general"]).optional(),
   webSearchActive: z.boolean().default(false),
   // Agent Orchestrator manual controls
