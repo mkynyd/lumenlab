@@ -111,6 +111,7 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
       if (!chapters.has(chapter)) chapters.set(chapter, p);
     }
   }
+  const citedPages = new Map<number, ReviewPage[]>();
   const issues: string[] = [];
   const covered = new Set<string>();
   const priority = new Map<ReviewPage, number>();
@@ -159,6 +160,11 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
           if (after) select(after, 6);
         }
       }
+      if (located.length) {
+        const local = citedPages.get(index + 1) ?? [];
+        local.push(...located.slice(0, 80 - local.length));
+        citedPages.set(index + 1, local);
+      }
       for (const p of located) select(p, ids.length === 1 ? 4 : 2);
       if (ref.quote !== undefined) {
         checkedQuotes++;
@@ -186,7 +192,7 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
   }
   if (!checkedReferences && files.size) issues.push("未识别到可核对的文件及页码出处。");
   const evidence = evidenceText(files, priority, quoteHits, hasQuoteTable);
-  return { issues, evidence, checkedReferences, checkedQuotes, missingChapters };
+  return { issues, evidence, citedPages, checkedReferences, checkedQuotes, missingChapters };
 }
 
 // Prefer conditions over isolated symbols, including on long pages with a repeated slide header.

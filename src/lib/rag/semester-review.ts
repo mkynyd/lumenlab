@@ -6,10 +6,14 @@ import { safeTextPrefix } from "@/lib/text-boundary";
 import { loadPageExcerpts, type ReviewSource } from "./page-excerpts";
 import { chapterSample, fitReviewTable } from "./review-table";
 import { auditReview, type ReviewPage } from "./review-evidence";
+import { algebraReviewHints, contradictsAssignments } from "./review-algebra";
+import { normalizeReviewReferences } from "./review-references";
+import { focusedPages, reviewWindows } from "./review-windows";
 
 type Scope = { userId: string; projectId: string; conversationId: string; agentExecutionId?: string };
 type Audit = ReturnType<typeof auditReview>;
 const MAX_EDITS = 12;
+const REVIEW_BUDGET = 4_000_000;
 const MAX_CHARS = 300_000;
 
 const reviewFormat = {
@@ -32,7 +36,7 @@ const reviewFormat = {
   },
 };
 
-// Names and document text are untrusted. Only structural numbers enter the system prompt.
+// Untrusted titles may select fixed reminders or supply structural numbers only.
 function chapterChecklist(sources: readonly ReviewSource[]) {
   const sections = new Set<string>();
   for (const source of sources) {
@@ -40,12 +44,18 @@ function chapterChecklist(sources: readonly ReviewSource[]) {
     const id = /^(?:§\s*)?(\d{1,3}\.\d{1,3})(?!\d)|^(第[零〇一二三四五六七八九十百两\d]{1,5}章)/u.exec(title);
     if (id) sections.add(id[1] ?? id[2]);
   }
+  const titles = sources.map(s => s.originalName).join("\n");
   const outline = [...sections].sort((a,b) => a.localeCompare(b, "zh", { numeric: true })).slice(0, 160);
   return [
     "【复习核对】先在内部按实际章节列出定义、公式、前提、反例和例题解法，再按用户要求取舍。只处理指定范围。不要输出核对过程。",
     outline.length ? "从资料名识别到的小节线索（小数点前是章号，按章归并，以正文为准）：" + outline.join("、") + "。" : "",
-    "区分充分、必要和等价。以定义独立推导公式，代入边界值复算，检查符号、单位、初始条件和相互矛盾处。课件的简化说法注明范围，不能确定的标未核实。例题的方程、输入和解答必须来自同一题，不能套用相邻例题或辅助问题的结果。总结也要保留推导所需的条件。",
-    "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
+    "区分充分、必要和等价。代入边界值复算，检查符号和单位，不能确定的标未核实。例题的方程、输入和解答必须来自同一题，不能套用相邻例题或辅助问题的结果。总结也要保留推导所需的条件。",
+    "每个定理写明对象、假设和适用域，再给结论；从定义检查逆命题，尤其不要把局部现象、单个例子或教材中省略前提的说法当作一般定理。对有矛盾的材料明确区分课件原话与严谨结论。每条解法保留决定性的中间步骤，逐个等号复算，变换前后核对自变量、边界项、初值、阶数及反变换取值范围。典型例题须说明关键步骤的原因。",
+    /变换|复变|级数|积分|收敛|傅里叶|傅氏|transform|series|calculus/i.test(titles)
+      ? "遇变换或级数，明确采用的收敛定义。分清逐点趋零、绝对可积、平方可积与广义函数，区分区间内部和边界。用收敛域检查取值路径与反演方向；留数计算逐一判断极点在路径内还是外。部分分式展开先写清待分解的量，通分还原再给结果。" : "",
+    /系统|电路|微分方程|差分方程|控制论|signals|systems|circuits/i.test(titles)
+      ? "系统性质分别按定义判定，勿由初值、线性或时不变性推断其他性质。用超前输入测试因果性。逐次求导核对跳变产生的奇异项阶数；离散递推请列移位前后的下标与首项。框图实现说明中间量如何复用、存储单元如何计数。" : "",
+    "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。每份文件分别标页，不能连写文件名共用页码。不要把页内例题标题当成文件名。优先定位核心公式所在单页，必要时再列相关页。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
   ].filter(Boolean).join("\n");
 }
 
@@ -73,25 +83,25 @@ function issueLines(audit: Audit) {
   return ids;
 }
 
-// Oversize drafts: retain flagged lines, then sample complete lines across the full text.
-function numberedDraft(draft: string, audit: Audit) {
-  const lines = draft.split("\n");
-  const flagged = issueLines(audit);
+// Preserve absolute line IDs. A model may propose changes only to lines it saw.
+function numberedDraft(lines: string[], audit: Audit, part: ReturnType<typeof reviewWindows>[number], split: boolean) {
   const chosen = new Map<number,string>();
-  let remaining = 94_000;
-  const add = (index: number) => {
-    if (chosen.has(index) || !lines[index]?.trim()) return;
-    const line = String(index + 1) + " " + lines[index];
-    if (line.length + 1 > remaining || line.length > 6000) return;
-    chosen.set(index, line);
-    remaining -= line.length + 1;
+  let remaining = split ? 66_000 : 256_000;
+  const add = (n: number) => {
+    if (n <= part.start || n > part.end || chosen.has(n) || !lines[n - 1]?.trim()) return;
+    const line = String(n) + " " + lines[n - 1];
+    const bytes = Buffer.byteLength(line) + 1;
+    if (bytes > remaining || line.length > 6000) return;
+    chosen.set(n, line);
+    remaining -= bytes;
   };
-  for (const n of flagged) add(n - 1);
-  const stride = Math.max(1, Math.ceil((draft.length + lines.length * 5) / 90000));
+  for (const n of issueLines(audit)) add(n);
+  for (const n of part.focus) add(n);
+  const stride = Math.max(1, Math.ceil(lines.slice(part.start, part.end).join("\n").length / (split ? 30000 : 90000)));
   for (let offset = 0; offset < stride; offset++) {
-    for (let i = offset; i < lines.length; i += stride) add(i);
+    for (let i = part.start + offset; i < part.end; i += stride) add(i + 1);
   }
-  return [...chosen].sort(([a], [b]) => a - b).map(([,line]) => line).join("\n");
+  return { shown: new Set(chosen.keys()), text: [...chosen].sort(([a], [b]) => a - b).map(([,line]) => line).join("\n") };
 }
 
 function editableLines(lines: string[]) {
@@ -135,6 +145,11 @@ export function correctReview(draft: string, response: string, pages: readonly R
     const next = old.slice(0, at) + after + old.slice(at + before.length);
     if (/(?:https?:|www\.|\]\s*[(\[]|<\/?[a-z!]|lumenui|tool_calls?)/iu.test(next) || /^\s*(?:#{1,6}\s|!?\[.*\]:)/.test(next) ||
         (/^\s*\|/.test(old) && old.split(/(?<!\\)\|/).length !== next.split(/(?<!\\)\|/).length)) continue;
+    // Reject a new unmatched delimiter or a newly falsifiable identity even
+    // when both model passes agree. Never use a failed spot check as a proof.
+    if ((next.match(/(?<!\\)\$/g)?.length ?? 0) % 2 > (old.match(/(?<!\\)\$/g)?.length ?? 0) % 2 ||
+        contradictsAssignments(next) ||
+        (algebraReviewHints(next).length && !algebraReviewHints(old).length)) continue;
     changed.set(line, old);
     lines[line - 1] = next;
   }
@@ -143,7 +158,8 @@ export function correctReview(draft: string, response: string, pages: readonly R
     const patched = auditReview(lines.join("\n"), pages);
     const bad = issueLines(patched);
     for (const [n, original] of changed) {
-      if (bad.has(n) || (patched.checkedReferences < initial.checkedReferences && !initialProblems.has(n)) || patched.checkedQuotes < initial.checkedQuotes ||
+      if (bad.has(n) || (!initial.checkedReferences && patched.checkedReferences) ||
+          (patched.checkedReferences < initial.checkedReferences && !initialProblems.has(n)) || patched.checkedQuotes < initial.checkedQuotes ||
           patched.missingChapters.some(ch => !initial.missingChapters.includes(ch))) {
         lines[n - 1] = original;
         changed.delete(n);
@@ -166,8 +182,18 @@ const checkFormat = {
     json_schema: {
       name: "verified_lines", strict: true,
       schema: {
-        type: "object", additionalProperties: false, required: ["accepted"],
-        properties: { accepted: { type: "array", items: { type: "integer" }, maxItems: MAX_EDITS } },
+        type: "object", additionalProperties: false, required: ["checks"],
+        properties: {
+          checks: {
+            type: "array", maxItems: MAX_EDITS,
+            items: {
+              type: "object", additionalProperties: false, required: ["line", "evidence", "accept"],
+              properties: {
+                line: { type: "integer" }, evidence: { type: "string", maxLength: 140 }, accept: { type: "boolean" },
+              },
+            },
+          },
+        },
       },
     },
   },
@@ -215,9 +241,10 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
     if (specific.length + item.length > 9000) break;
     specific += item;
   }
+  const nearby = focusedPages(before, proposed.lines, audit, 14000 - specific.length);
   return [
-    "授权资料原页片段", specific, safeTextPrefix(audit.evidence, 20000 - specific.length), "相互独立的候选修订", JSON.stringify(pairs),
-    "逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。逐题核对题号、输入及方程，不能把辅助问题的解当作原问题的解。比较式的双方都要有同页依据。两个版本可能都错。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才将该行号放入 accepted。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
+    "授权资料原页片段", specific, nearby, safeTextPrefix(audit.evidence, 20000 - specific.length - nearby.length), "相互独立的候选修订", JSON.stringify(pairs),
+    "表格引句严格以单页为准。对于非引文的数学推导，以可复算的定义和反例为准，不能因为错误说法来自讲义就拒绝纠错。逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。逐题核对题号、输入及方程，不能把辅助问题的解当作原问题的解。比较式的双方都要有同页依据。两个版本可能都错。每行给一个 checks 项，evidence 写出可核查的等式、反例或原页依据（不超过80字）。拒绝只有「代回正确」或「符合课件」等断言。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才令 accept 为 true。若只是缺少充分条件，不能断言该条件必要或条件不满足时对象必然不存在。若公式中的系数有变，逐个核算所有方程，不能只看最终结果。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
   ].join("\n");
 }
 
@@ -235,65 +262,97 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
       ? [
           "【按章抽查】按章号分组，章下的各小节合并取样。小数点前是章号，后面是节号。不要按文件或小节分别计数。",
           "实际章号为 " + sample.chapters.join("、") + "，共 " + sample.chapters.length + " 章。每章只取 " + sample.amount + " 条，表头外共 " + (sample.amount * sample.chapters.length) + " 条，输出前核对行数。",
-          "每个分句须有该页直接依据，文件名逐字保留，页码只填单个整数，原句逐字连续。表头、分隔行、内容列数一致。",
+          "每条只解释一个原句明确表达的关系，不补充原句之外的用途、原因、比较、推论或例外。若原文省略条件，归为本页说法或另选明确考点。每个分句须有该页直接依据，文件名逐字保留，页码只填单个整数，原句逐字连续。表头、分隔行、内容列数一致。",
         ].join("\n")
       : chapterChecklist(sources),
     async reviewDraft(draft: string, signal: AbortSignal) {
       if (reviewed || draft.length < 240 || draft.length > MAX_CHARS) return draft;
       signal.throwIfAborted();
+      const original = draft;
       reviewed = true;
       try {
         const pages = await rereadReviewPages(scope, sources);
         signal.throwIfAborted();
         if (!pages.length) return draft;
-        if (sample) draft = fitReviewTable(draft, pages, sample);
+        draft = sample ? fitReviewTable(draft, pages, sample) : normalizeReviewReferences(draft, pages);
+        if (draft.length > MAX_CHARS) return original;
         const audit = auditReview(draft, pages);
         const check = AbortSignal.any([signal, AbortSignal.timeout(95_000)]);
         const binding = createModelBinding({
           logicalModelId: modelForTask("artifact_quality_review"),
           affinityScopeId: scope.agentExecutionId ?? scope.conversationId, thinkingEnabled: false, reasoningEffort: "low",
         });
-        const result = await callTaskModel({
-          ctx: scope, role: "verifier", reviewFormat, maxOutputTokens: 4800, system,
-          step: {
-            binding,
-            signal: check, budgetMicros: 4_000_000, node: { nodeKey: "semester-review" },
-          },
-          prompt: [
-            "任务范围", safeTextPrefix(request, 2000), "自动定位的疑点（仅线索）", ...audit.issues.filter(i => !i.includes("未标有效页码")).slice(0, 16),
-            "重新读取的原页节选（未展示的页不代表不存在）", audit.evidence, "待复核草稿", numberedDraft(draft, audit),
-            "草稿结束。只返回最重要的 0–8 项确证错误的局部替换，合计不超过 1400 汉字。不要全文审稿，不要改标题、概述、讲义风格或已标注未核实的内容。每项 before 仅截取错误短语，不抄整行。",
-            audit.checkedQuotes ? "表内保留原文件、页码和引句，只缩小第一列中该页无法支持的断言。只改少数确有问题的行。" :
-              "第一优先是复算公式与数值，补充易漏条件，修正错误的一般化，尽量覆盖不同章节。无需处理没有页码的附加文件或未展示的证据。",
-          ].join("\n"),
-        }).catch(() => null);
-        signal.throwIfAborted();
-        let fixed = correctReview(draft, result?.text ?? "", pages, audit);
-        const proposed = fixed.edits;
-        if (proposed && result?.text) {
-          // Independent context. A proposal is not evidence. Never apply a
-          // replacement if the check times out or is malformed.
-          const accepted = new Set<number>();
-          try {
-            const verdict = await callTaskModel({
-              ctx: scope, role: "verifier", reviewFormat: checkFormat, maxOutputTokens: 400,
-              system: verificationRules, prompt: checkPrompt(draft, fixed, audit, pages),
-              step: {
-                binding, signal: check, budgetMicros: Math.max(0, 4_000_000 - result.costMicros),
-                node: { nodeKey: "semester-check" },
-              },
-            });
-            const lines = JSON.parse(verdict.text).accepted;
-            if (Array.isArray(lines)) for (const n of lines) if (Number.isSafeInteger(n)) accepted.add(n);
-          } catch {
-            signal.throwIfAborted();
-          }
+        const lines = draft.split("\n");
+        const parts = reviewWindows(lines, audit, longReview);
+        const split = parts.length > 1;
+        const budget = Math.floor(REVIEW_BUDGET / parts.length);
+        const results = await Promise.all(parts.map(async (part, index) => {
+          const view = numberedDraft(lines, audit, part, split);
+          const suffix = split ? "-" + (index + 1) : "";
+          const issues = audit.issues.filter(issue => {
+            const n = /^第(\d+)行/u.exec(issue);
+            return n ? view.shown.has(Number(n[1])) : !split;
+          });
+          const evidence = part.excerpts + safeTextPrefix(audit.evidence, (split ? 12000 : 20000) - part.excerpts.length);
+          const result = await callTaskModel({
+            ctx: scope, role: "verifier", reviewFormat, maxOutputTokens: split ? 3600 : 4800, system,
+            step: { binding, signal: check, budgetMicros: budget, node: { nodeKey: "semester-review" + suffix } },
+            prompt: [
+              "任务范围", safeTextPrefix(request, 2000), "自动定位的疑点（仅线索）", safeTextPrefix(issues.slice(0, 12).join("\n"), 1500),
+              "重新读取的原页节选（未展示的页不代表不存在）", evidence,
+              split ? "以下仅为长稿的一个片段，不要判断缺章或补写其他章节。" : "待复核草稿",
+              view.text, "草稿结束。",
+              part.hints ? "逐项验证以下线索，行号指向草稿。提示可能有误，不直接当作结论。\n" + part.hints : "",
+              "只返回最重要的 0–8 项确证错误的局部替换，合计不超过 1200 汉字。不要改标题、概述、讲义风格或已标注未核实的内容。每项 before 仅截取错误短语，不抄整行。",
+              audit.checkedQuotes ? "逐行用该页原文反查第一列。即使附加的解释在数学上正确，只要该页没有依据，也要去掉这一分句。保留原文件、页码和引句，只缩小第一列的断言。" :
+                "优先核查带行号的风险线索，先独立算出等式两边，再检查约束。只修正有问题的最短子式，优先保留正确的首尾结果。勿添加演算示范或自行构造新例题。若原文把两个条件混同，直接用定义替换，勿将推不出的反向关系写成必要条件或断言对象不存在。相邻等号左端必须是同一个量，逐次求导或积分检查各阶系数是否配平。用边界反例检查把必要条件误作充分条件的句子。课件省略必要前提时补全前提，给出正确判据。分别看定义域的内部和边界，区分点态极限、绝对收敛和条件收敛，不把可积与趋零互推。例题解法要能代回原题。不要删去必要步骤，也不要添加自评、核对标记或与错误无关的公式。",
+            ].join("\n"),
+          }).catch(() => null);
           signal.throwIfAborted();
-          fixed = correctReview(draft, result.text, pages, audit, accepted);
+          if (!result?.text) return;
+          const proposal = correctReview(draft, result.text, pages, audit, view.shown);
+          const accepted = new Set<number>();
+          if (proposal.edits) {
+            try {
+              const verdict = await callTaskModel({
+                ctx: scope, role: "verifier", reviewFormat: checkFormat, maxOutputTokens: 2200,
+                system: verificationRules, prompt: checkPrompt(draft, proposal, audit, pages),
+                step: {
+                  binding, signal: check, budgetMicros: Math.max(0, budget - result.costMicros),
+                  node: { nodeKey: "semester-check" + suffix },
+                },
+              });
+              const checks = JSON.parse(verdict.text).checks;
+              if (Array.isArray(checks) && checks.length <= MAX_EDITS) for (const n of proposal.lines) {
+                const rows = checks.filter(row => row?.line === n);
+                if (rows.length === 1 && rows[0].accept === true && typeof rows[0].evidence === "string" &&
+                    rows[0].evidence.trim().length >= 6 && rows[0].evidence.length <= 140) accepted.add(n);
+              }
+            } catch {
+              signal.throwIfAborted();
+            }
+          }
+          // Only include lines from this window which actually reached its own
+          // independent verdict. Never trust an ID alone from another window.
+          const checked = correctReview(draft, result.text, pages, audit, accepted);
+          return { proposed: proposal.edits, checked };
+        }));
+        signal.throwIfAborted();
+        let edits = 0, proposed = 0;
+        for (const result of results) {
+          if (!result) continue;
+          proposed += result.proposed;
+          const changed = result.checked.text.split("\n");
+          for (const n of result.checked.lines) lines[n - 1] = changed[n - 1];
+          edits += result.checked.edits;
         }
+        const combined = lines.join("\n");
+        const fixed = edits && combined.length <= MAX_CHARS
+          ? correctReview(combined, "", pages)
+          : correctReview(draft, "", pages, audit);
         logger.info("semester review", {
           references: audit.checkedReferences, quotes: audit.checkedQuotes, missing: audit.missingChapters.length,
-          issues: audit.issues.length, proposed, edits: fixed.edits, remaining: fixed.remaining, response: !!result?.text,
+          issues: audit.issues.length, proposed, edits, remaining: fixed.remaining, windows: parts.length, responses: results.filter(Boolean).length,
         });
         return fixed.text;
       } catch {
