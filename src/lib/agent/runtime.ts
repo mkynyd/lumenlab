@@ -420,6 +420,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   let systemPrompt = "";
 
   let reviewSources: ReviewSource[] = [];
+  let completePageContext = false;
   let retrievedContext = "";
   let contextNotice: string | null = null;
   let retrievalSources: AgentSource[] = [];
@@ -522,6 +523,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         },
       });
       reviewSources = retrieval.reviewSources ?? [];
+      completePageContext = !retrieval.truncated && reviewSources.length > 0 &&
+        reviewSources.length === retrieval.debug.candidateFileCount;
       retrievedContext = retrieval.context;
       contextNotice = [
         retrieval.notice,
@@ -717,13 +720,20 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   if (activeTools.length > 0) {
     systemPrompt += "\n\n【工具执行】直接执行合法操作，不向用户请求批准。只有工具确认成功后才能说操作已完成。";
   }
-  if (activeTools.some((tool) => tool.toolId === "artifact.compose")) {
+  // If the complete set of numbered pages is already here, asking a second
+  // writer to work from condensed window digests loses short formula conditions.
+  const directReview = semesterReview && completePageContext && /docx|word/i.test(message) &&
+    !/latex|排版模板|模拟卷|任务预算/i.test(message) &&
+    activeTools.some(tool => tool.toolId === "artifact.publish");
+  if (directReview) {
+    systemPrompt += "\n\n【复习文档】当前已提供本轮全部文件的可读页文。直接按章逐节整理完整 Markdown，用 artifact.publish 一次发布 Word，保留标题层级与公式条件。不将原页压缩为摘要交给其他撰写者。发布成功后仅简述交付。";
+  } else if (activeTools.some((tool) => tool.toolId === "artifact.compose")) {
     systemPrompt += "\n\n【资料成果】用户明确请求从项目资料生成手册、模拟卷或长报告时，调用 artifact.compose。保留题量、答案解析、版式、指定章节和预算等要求；明确要求 LaTeX 时选择 latex-pdf。工具已返回下载链接后直接交付，不再重复调用文件工具。";
   }
   if (activeTools.some((tool) => tool.toolId === "document.walk")) {
     systemPrompt += "\n\n【文档读取】查询定位用 document.search；要求读全时先在内部核对文件范围，再用 document.toc、document.walk 和 document.read 按页或对象继续。枚举和检索命中不能代替正文阅读。只有具体页缺失必要图形、文本或公式时才调用 document.visual，并为每次调用指定页或对象。";
   }
-  if (activeTools.some((tool) => tool.toolId === "artifact.publish")) {
+  if (!directReview && activeTools.some((tool) => tool.toolId === "artifact.publish")) {
     systemPrompt += "\n\n【文件交付】用户要求生成、保存、导出或下载具体文件时，使用适合任务的成果物工具。已有完整 Markdown 正文时调用 artifact.publish；若用户要求根据项目资料生成长文档，优先用可用的 artifact.compose。不要先把完整文档重复发到聊天。按用户指定的格式交付；要文档文件但未指定格式时用 docx。Excel 每个有数据的表加标题及表头；PowerPoint 每主题一个二级标题，写要点而非长段。文件名不带扩展名。涉及上传资料时保留来源（文件名及可用页码），按用户要求决定正文是否显示。资料无法读取或覆盖不全时如实指出。成功后简述交付内容，系统会显示下载按钮；最终没有可下载文件时必须说明。";
   }
 

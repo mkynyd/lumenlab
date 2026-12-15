@@ -8,7 +8,7 @@ const clean = (s: string) => s.trim().replace(/^[*`《「“"]+|[*`》」”"]+$
 const fileEnd = /\.(?:pptx?|pdf|docx?|xlsx?|md|txt|csv|rtf|odp|odt|key|pages|wps|epub)\b/giu;
 const pageLabel = /^(?:第\s*)?(\d+(?:\s*(?:[、,，至~～—–−-])\s*\d+)*)\s*页/u;
 
-function chapterOf(title: string): string | undefined {
+export function chapterOf(title: string): string | undefined {
   const s = title.normalize("NFKC").trim();
   // Do not derive chapter numbers from exercises, proof names, or arbitrary digits.
   const match = /^(?:第\s*([零〇一二三四五六七八九十百两\d]+)\s*章|chapter\s+(\d+)\b|§\s*(\d+)\.\d+)/iu.exec(s);

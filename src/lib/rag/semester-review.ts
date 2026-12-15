@@ -4,6 +4,7 @@ import { modelForTask } from "@/lib/models/task-routing";
 import { callTaskModel } from "@/lib/task-runtime/model-call";
 import { safeTextPrefix } from "@/lib/text-boundary";
 import { loadPageExcerpts, type ReviewSource } from "./page-excerpts";
+import { chapterSample, fitReviewTable } from "./review-table";
 import { auditReview, type ReviewPage } from "./review-evidence";
 
 type Scope = { userId: string; projectId: string; conversationId: string; agentExecutionId?: string };
@@ -42,7 +43,7 @@ function chapterChecklist(sources: readonly ReviewSource[]) {
   const outline = [...sections].sort((a,b) => a.localeCompare(b, "zh", { numeric: true })).slice(0, 160);
   return [
     "【复习核对】先在内部按实际章节列出定义、公式、前提、反例和例题解法，再按用户要求取舍。只处理指定范围。不要输出核对过程。",
-    outline.length ? "从资料名识别到的章节线索（以正文为准）：" + outline.join("、") + "。" : "",
+    outline.length ? "从资料名识别到的小节线索（小数点前是章号，按章归并，以正文为准）：" + outline.join("、") + "。" : "",
     "区分充分、必要和等价。以定义独立推导公式，代入边界值复算，检查符号、单位、初始条件和相互矛盾处。课件的简化说法注明范围，不能确定的标未核实。",
     "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
   ].filter(Boolean).join("\n");
@@ -189,9 +190,16 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
 export function createSemesterReview(scope: Scope, request: string, sources: readonly ReviewSource[]) {
   if (!sources.length || !/复习|考点|期末|备考|知识点|study guide|exam review/i.test(request) ||
       /原样|一字不改|保持原文|原文不变|逐字(?:导出|保存|复制|转换|转存)|(?:不要|不作|无需|禁止|不得|不做)(?:任何)?(?:改写|修改|审校|复核|润色)/u.test(request)) return;
+  const sample = chapterSample(request, sources.map(s => s.originalName));
   let reviewed = false;
   return {
-    checklist: chapterChecklist(sources),
+    checklist: sample
+      ? [
+          "【按章抽查】按章号分组，章下的各小节合并取样。小数点前是章号，后面是节号。不要按文件或小节分别计数。",
+          "实际章号为 " + sample.chapters.join("、") + "，共 " + sample.chapters.length + " 章。每章只取 " + sample.amount + " 条，表头外共 " + (sample.amount * sample.chapters.length) + " 条，输出前核对行数。",
+          "每个分句须有该页直接依据，文件名逐字保留，页码只填单个整数，原句逐字连续。表头、分隔行、内容列数一致。",
+        ].join("\n")
+      : chapterChecklist(sources),
     async reviewDraft(draft: string, signal: AbortSignal) {
       if (reviewed || draft.length < 240 || draft.length > MAX_CHARS) return draft;
       signal.throwIfAborted();
@@ -200,6 +208,7 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
         const pages = await rereadReviewPages(scope, sources);
         signal.throwIfAborted();
         if (!pages.length) return draft;
+        if (sample) draft = fitReviewTable(draft, pages, sample);
         const audit = auditReview(draft, pages);
         const check = AbortSignal.any([signal, AbortSignal.timeout(95_000)]);
         const binding = createModelBinding({
