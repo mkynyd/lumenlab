@@ -44,3 +44,36 @@ it("目录只列出提问，选中后滚动并聚焦到对应的原始消息", a
   expect(target.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "start" }));
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+it("换行时浏览器先校正滚动仍贴底，用户主动上翻后保持阅读位置", () => {
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const { container } = render(<VirtualMessageList messages={messages} floatingNavInset />);
+    const scroller = container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    scroller.scrollTo = vi.fn();
+    Object.defineProperties(scroller, {
+      clientWidth: { value: 375, configurable: true },
+      clientHeight: { value: 667, configurable: true },
+      scrollHeight: { value: 2028 },
+    });
+
+    // 移动端字号和行宽变化，浏览器在 ResizeObserver 前已调整 scrollTop。
+    fireEvent.scroll(scroller, { target: { scrollTop: 982 } });
+    resize();
+    expect(scroller.scrollTo).toHaveBeenCalledWith({ top: 2028, behavior: "instant" });
+
+    fireEvent.wheel(scroller, { deltaY: -100 });
+    Object.defineProperty(scroller, "clientWidth", { value: 320 });
+    fireEvent.scroll(scroller, { target: { scrollTop: 882 } });
+    resize();
+    expect(scroller.scrollTo).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "滚动到底部" })).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

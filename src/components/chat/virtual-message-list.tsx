@@ -120,10 +120,25 @@ export function VirtualMessageList({
     const el = parentRef.current;
     if (!el) return;
 
+    // 换行和视口缩放可能先触发浏览器的滚动校正，再触发 ResizeObserver。
+    // 在尺寸同步前保留原有跟随状态，滚轮、触摸和键盘依然立即解除跟随。
+    let width = el.clientWidth;
+    let height = el.clientHeight;
+    const resized = () => width !== el.clientWidth || height !== el.clientHeight;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      width = el.clientWidth;
+      height = el.clientHeight;
+      if (userAtBottomRef.current) scrollToBottom(false);
+    });
+    observer?.observe(el);
+    // 输入区增高只改变列表的底部 padding，需观察 border-box。
+    if (contentRef.current) observer?.observe(contentRef.current, { box: "border-box" });
+
     const release = () => {
       userAtBottomRef.current = false;
     };
     const handleScroll = () => {
+      if (observer && userAtBottomRef.current && resized()) return;
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
       userAtBottomRef.current = distance <= FOLLOW_BOTTOM_THRESHOLD;
       const nextPinned = distance > AT_BOTTOM_THRESHOLD;
@@ -138,12 +153,13 @@ export function VirtualMessageList({
     el.addEventListener("touchmove", release, { passive: true });
     el.addEventListener("keydown", release);
     return () => {
+      observer?.disconnect();
       el.removeEventListener("scroll", handleScroll);
       el.removeEventListener("wheel", release);
       el.removeEventListener("touchmove", release);
       el.removeEventListener("keydown", release);
     };
-  }, []);
+  }, [scrollToBottom]);
 
   // 只有用户仍贴着底部时才跟随内容增长；用户主动滚动后完全不干预位置。
   useLayoutEffect(() => {
@@ -166,24 +182,6 @@ export function VirtualMessageList({
       scrollToBottom(false);
     }
   }, [lastContent, messages.length, scrollToBottom]);
-
-  useEffect(() => {
-    const content = contentRef.current;
-    if (!content || typeof ResizeObserver === "undefined") return;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      if (userAtBottomRef.current) {
-        frame = requestAnimationFrame(() => {
-          if (userAtBottomRef.current) scrollToBottom(false);
-        });
-      }
-    });
-    // 输入坞增高只改变底部 padding，content-box 不会触发跟随。
-    observer.observe(content, { box: "border-box" });
-    if (parentRef.current) observer.observe(parentRef.current);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [scrollToBottom]);
 
   // Initial scroll to bottom on mount
   useLayoutEffect(() => {
