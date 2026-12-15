@@ -41,6 +41,8 @@ const TOKEN_CHART_COLORS = {
 };
 const DISCLOSURE_CLASS =
   "w-fit cursor-pointer list-inside rounded-full bg-[var(--color-interaction-active)] px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] max-sm:min-h-11 max-sm:content-center";
+const PRIMARY_ACTION_CLASS =
+  "rounded-lg px-4 disabled:bg-[var(--color-panel-muted)] disabled:text-[var(--color-text-secondary)] disabled:opacity-100";
 const FIELD_CLASS =
   "rounded-[10px] border border-transparent bg-[var(--color-panel-muted)] transition-colors duration-150 focus:border-[var(--color-accent)] focus:bg-[var(--color-surface)] motion-reduce:transition-none";
 
@@ -129,7 +131,7 @@ export function SettingsPanel({
   const activeTab = tabs.find((item) => item.id === tab) ?? tabs[0];
 
   return (
-    <div className="relative flex h-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden bg-[var(--color-surface)] sm:h-[min(600px,calc(100vh-3rem))] sm:flex-row">
+    <div className="relative flex h-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden bg-[var(--color-surface)] sm:h-[min(600px,calc(100vh-3rem))] [.light_&]:[--color-text-tertiary:color-mix(in_srgb,var(--color-text-secondary)_82%,var(--color-surface-solid))] sm:flex-row">
       <aside className="flex w-full flex-1 shrink-0 flex-col overflow-y-auto bg-[var(--color-surface-solid)] sm:w-[13.75rem] sm:flex-none sm:overflow-visible sm:border-r sm:border-[var(--color-border-light)]">
         {/* 移动端：设置标题 */}
         <div className="flex h-11 shrink-0 items-center justify-center sm:hidden">
@@ -403,7 +405,7 @@ function RegistrationCodeSetting() {
             size="md"
             disabled={switchPending || !switchCodeValue.trim()}
             onClick={handleSwitchCode}
-            className="rounded-lg px-4"
+            className={PRIMARY_ACTION_CLASS}
           >
             {switchPending ? "验证中..." : "更换"}
           </Button>
@@ -1508,7 +1510,7 @@ function PersonalizationSection() {
           size="md"
           onClick={flushSave}
           disabled={loading || !dirty || saveStatus === "saving"}
-          className="w-full rounded-lg px-4 sm:w-auto"
+          className={cn(PRIMARY_ACTION_CLASS, "w-full sm:w-auto")}
         >
           立即保存
         </Button>
@@ -1650,7 +1652,7 @@ function SecuritySection() {
               !newPassword ||
               !confirmPassword
             }
-            className="rounded-lg px-4"
+            className={PRIMARY_ACTION_CLASS}
           >
             {pending ? "提交中..." : "修改密码"}
           </Button>

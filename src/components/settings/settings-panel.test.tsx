@@ -364,8 +364,12 @@ describe("PersonalizationSection persistence", () => {
     await screen.findByText("已有的个人描述");
     fireEvent.click(screen.getByRole("button", { name: "编辑个人描述" }));
     const promptBox = await screen.findByRole("textbox", { name: "个人描述" });
+    const save = screen.getByRole("button", { name: "立即保存" });
+    expect(save).toBeDisabled();
+    expect(save).toHaveClass("disabled:opacity-100", "disabled:text-[var(--color-text-secondary)]");
     fireEvent.change(promptBox, { target: { value: "我自己写的描述" } });
-    fireEvent.click(screen.getByRole("button", { name: "立即保存" }));
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
 
     await waitFor(() => {
       expect(mocks.fetch).toHaveBeenCalledWith(
