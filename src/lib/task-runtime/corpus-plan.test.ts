@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planCorpusWindows } from "./corpus-plan";
+import { excerptWindow, planCorpusWindows } from "./corpus-plan";
 
 describe("planCorpusWindows", () => {
   it("leaves a small collection in one generation context", () => {
@@ -13,4 +13,14 @@ describe("planCorpusWindows", () => {
       [{ fileId: "b", from: 15000, to: 18000 }],
     ]);
   });
+});
+
+it("backs a truncated digest with bounded primary excerpts, including the last file", () => {
+  const result = excerptWindow(["第一份 · 第1页\n" + "🧪".repeat(6000), "末份 · 第9页\n公式成立条件"], 400);
+  expect(result).toContain("仅为原文节选");
+  expect(result).toContain("第一份 · 第1页");
+  expect(result).toContain("末份 · 第9页\n公式成立条件");
+  expect(result.length).toBeLessThanOrEqual(400);
+  expect(result).not.toMatch(/[\ud800-\udfff]/u);
+  expect(() => excerptWindow(["第一份", "末份"], 40)).toThrow("本段文件过多");
 });

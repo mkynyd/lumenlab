@@ -134,7 +134,11 @@ export async function callTaskModel(input: {
     reservationSettled = true;
   }
   if (interrupted) throw new Error("百炼响应中断，任务未收到完整输出");
-  return { costMicros, text: accumulator.terminal?.status === "completed" ? accumulator.rawText.trim() : "" };
+  const terminal = accumulator.terminal;
+  return {
+    costMicros, text: terminal?.status === "completed" ? accumulator.rawText.trim() : "",
+    ...(terminal?.status === "incomplete" && terminal.reason === "max_output_tokens" && { outputLimited: true }),
+  };
   } catch (error) {
     if (!reservationSettled && reservation.reservationId) {
       await releaseQuotaReservation(runKey).catch(() => {});
