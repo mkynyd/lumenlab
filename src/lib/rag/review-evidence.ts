@@ -26,7 +26,30 @@ export function chapterOf(title: string): string | undefined {
 }
 
 type Reference = { name: string; label: string; quote?: string };
-function references(line: string, quoteTable: boolean): Reference[] {
+function referencePages(tail: string) {
+  const suffix = tail.replace(/^[》*`】\s,，:：]+/u, "");
+  const label = pageLabel.exec(suffix);
+  const labels = label ? [label[1]] : [];
+  let after = suffix.slice(label?.[0].length ?? 0);
+  // Only consume adjacent page groups, never scan ahead through prose or a quote.
+  // Keep one reference per file and the existing bounds on the combined list.
+  while (label && after) {
+    const note = /^\s*(?:（[^（）《》]*）|\([^()《》]*\))/u.exec(after);
+    if (note && note[0].search(fileEnd) < 0) after = after.slice(note[0].length);
+    const separator = /^\s*[、，,；;]\s*/u.exec(after);
+    if (!separator) break;
+    const next = pageLabel.exec(after.slice(separator[0].length));
+    if (!next) break;
+    const rest = after.slice(separator[0].length + next[0].length);
+    if (!/^(?:$|[、，,；;。！!？?（(：:*`]|原句|原文)/u.test(rest.trimStart())) break;
+    labels.push(next[1]);
+    after = rest;
+  }
+  const quote = /^[\s，,：:]*原(?:句|文)[：:]?\s*[“「"]([^”」"]+)[”」"]/u.exec(after)?.[1];
+  return { label: labels.join("、"), after, quote };
+}
+
+function references(line: string, quoteTable: boolean, explicit = false): Reference[] {
   if (quoteTable && line.startsWith("|")) {
     // Split from the right so math such as |x| in the claim is preserved.
     const cells = line.replace(/\|\s*$/, "").split(/(?<!\\)\|/);
@@ -44,29 +67,11 @@ function references(line: string, quoteTable: boolean): Reference[] {
     const end = hit.index + hit[0].length;
     const part = body.slice(start, end);
     const tail = body.slice(end, end + 180);
-    const suffix = tail.replace(/^[》*`】\s,，:：]+/u, "");
-    const label = pageLabel.exec(suffix);
-    const labels = label ? [label[1]] : [];
-    let after = suffix.slice(label?.[0].length ?? 0);
-    // Only consume adjacent page groups, never scan ahead through prose or a quote.
-    // Keep one reference per file and the existing bounds on the combined list.
-    while (label && after) {
-      const note = /^\s*(?:（[^（）《》]*）|\([^()《》]*\))/u.exec(after);
-      if (note && note[0].search(fileEnd) < 0) after = after.slice(note[0].length);
-      const separator = /^\s*[、，,；;]\s*/u.exec(after);
-      if (!separator) break;
-      const next = pageLabel.exec(after.slice(separator[0].length));
-      if (!next) break;
-      const rest = after.slice(separator[0].length + next[0].length);
-      if (!/^(?:$|[、，,；;。！!？?（(：:*`]|原句|原文)/u.test(rest.trimStart())) break;
-      labels.push(next[1]);
-      after = rest;
-    }
+    const { label, after, quote } = referencePages(tail);
     const quoted = part.lastIndexOf("《");
     const name = clean(quoted < 0 ? part : part.slice(quoted));
-    if (source || (quoted >= 0 && label)) {
-      const quote = /^[\s，,：:]*原(?:句|文)[：:]?\s*[“「"]([^”」"]+)[”」"]/u.exec(after)?.[1];
-      refs.push({ name, label: labels.join("、"), quote });
+    if (source || (quoted >= 0 && (label || explicit))) {
+      refs.push({ name, label, quote });
     }
     // Advance over the page list first, since it may itself contain separators.
     const offset = label ? end + tail.length - after.length : end;
@@ -74,6 +79,44 @@ function references(line: string, quoteTable: boolean): Reference[] {
     start = separator ? offset + separator.index + 1 : end;
   }
   return refs;
+}
+
+type Citation = Reference & { same?: boolean; carry?: boolean };
+
+// Only an unambiguous citation group can authorize the next shorthand. Keep
+// simultaneous names together, including “同上第2页、《另一份》第1页”.
+function* citations(line: string, quoteTable: boolean): Generator<Citation | undefined> {
+  if (quoteTable) {
+    yield* references(line, true);
+    return;
+  }
+  // Ignore markers inside file titles and quoted originals. A fresh attribution
+  // starts a new group even when two claims are on the same physical line.
+  const markers = /《[^《》]*》|“[^“”]*”|「[^「」]*」|"[^"]*"|(出自\s*(?:[:：]\s*)?(?=《)|(?:出自|出处|来源|引用|参见|见)\s*(?:[:：]\s*)?同上|(?:^|(?<=[。；;（(、，,]))\s*同上(?=\s*(?:[:：,，]\s*)?(?:第|\d|[。；;]|$)))/gu;
+  let start = 0;
+  let same = false, explicit = false;
+  function* group(end: number): Generator<Citation | undefined> {
+    const part = line.slice(start, end);
+    const refs = references(part, false, explicit);
+    const names = part.matchAll(fileEnd);
+    const hasFile = !names.next().done;
+    const multiple = hasFile && !names.next().done;
+    // An unlabelled title is not itself proof and cuts off a stale antecedent.
+    if (!same && !refs.length && (explicit || hasFile)) yield undefined;
+    if (same) {
+      const { label, quote } = referencePages(part.slice(0, 180));
+      yield { name: "同上", label, quote, same: true, carry: !hasFile };
+    }
+    for (const ref of refs) yield { ...ref, carry: !same && !multiple };
+  }
+  for (const m of line.matchAll(markers)) {
+    if (!m[1]) continue;
+    yield* group(m.index);
+    same = m[1].endsWith("同上");
+    explicit = !same;
+    start = m.index + m[0].length;
+  }
+  yield* group(line.length);
 }
 
 function numbers(label: string): number[] {
@@ -117,11 +160,15 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
   const priority = new Map<ReviewPage, number>();
   const select = (p: ReviewPage, rank: number) => priority.set(p, Math.max(rank, priority.get(p) ?? 0));
   const quoteHits = new Map<ReviewPage, Set<string>>();
+  let previous: string | undefined;
   let quoteTable = false, hasQuoteTable = false, checkedReferences = 0, checkedQuotes = 0;
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
     const title = line.replace(/^#{1,6}\s+/, "");
     const heading = chapterOf(title) ?? (line.startsWith("#") ? /^(\d+)\.\d+\s/u.exec(title)?.[1] : undefined);
+    if (heading || /^(?:#|\||(?:\*\*)?(?:§|第[一二三四五六七八九十百零〇两\d]+[章节]|\d+\.\d+\s))/u.test(line)) {
+      previous = undefined;
+    }
     if (heading && !/未核实|未覆盖|未提供|缺失|缺口|未见/.test(title)) covered.add(heading);
     if (!line.startsWith("|")) quoteTable = false;
     if (line.startsWith("|") && /文件名|课件名/.test(line) && /页码/.test(line) && /原句|原文/.test(line)) {
@@ -129,10 +176,19 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
       continue;
     }
     const missing: string[] = [];
-    for (const ref of references(line, quoteTable)) {
+    for (const ref of citations(line, quoteTable)) {
+      if (!ref) {
+        previous = undefined;
+        continue;
+      }
       checkedReferences++;
-      const tag = `第${index + 1}行《${safeTextPrefix(ref.name, 120)}》`;
-      const name = files.has(ref.name) ? ref.name : aliases.get(compact(ref.name));
+      const name: string | null | undefined = ref.same ? previous : files.has(ref.name) ? ref.name : aliases.get(compact(ref.name));
+      previous = undefined;
+      const tag = `第${index + 1}行${ref.same ? "同上" : ""}《${safeTextPrefix(ref.same && name ? name : ref.name, 120)}》`;
+      if (ref.same && !name) {
+        issues.push(`第${index + 1}行“同上”缺少同节内唯一可定位的前件，请核实文件及页码。`);
+        continue;
+      }
       if (!name) {
         issues.push(`${tag}${name === null ? "文件名有歧义" : "未匹配授权文件名"}，请核对原名或标未核实。`);
         continue;
@@ -143,7 +199,7 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
       const ids = numbers(ref.label);
       const located = ids.map(id => file.get(id)).filter((p): p is ReviewPage => !!p);
       if (!ids.length) {
-        missing.push(name);
+        missing.push(ref.same ? `同上《${name}》` : name);
         for (const p of file.values()) if (p) select(p, 1);
       } else if (located.length !== ids.length) {
         const absent = ids.filter(id => !file.get(id)).slice(0, 6);
@@ -160,6 +216,8 @@ export function auditReview(text: string, pages: readonly ReviewPage[]) {
           if (after) select(after, 6);
         }
       }
+      if (ref.same && (!ids.length || located.length !== ids.length)) continue;
+      if (ref.carry && ids.length && located.length === ids.length) previous = name;
       if (located.length) {
         const local = citedPages.get(index + 1) ?? [];
         local.push(...located.slice(0, 80 - local.length));

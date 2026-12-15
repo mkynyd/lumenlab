@@ -85,7 +85,7 @@ const plainTableName = (name: string) =>
   !name.includes("..") && !/\.(?:pptx?|pdf|docx?)\b/iu.test(name.slice(0, name.lastIndexOf(".")));
 
 /** Restore the exact uploaded spelling only in a stand-alone, four-column quotation table.
- * Whitespace and NFC folding are for filename lookup only, never for the quotation.
+ * A page move needs a verbatim match. Whitespace and NFC equivalents can only veto a move.
  */
 export function normalizeTableFilenames(draft: string, pages: readonly ReviewPage[]): string {
   if (!pages.length) return draft;
@@ -101,6 +101,7 @@ export function normalizeTableFilenames(draft: string, pages: readonly ReviewPag
   if (rows.length < 3 || rows[0].cells.slice(1, 5).map(c => c.trim()).join("|") !== "考点|文件名|页码|原句" ||
       !rows[1].cells.slice(1, 5).every(c => /^:?-{3,}:?$/u.test(c.trim()))) return draft;
 
+  if (rows.length > 602) return draft;
   const files = new Map<string, { name: string; texts: Map<number, string> } | null>();
   for (const { name, page, text } of pages) {
     const id = tableNameKey(name);
@@ -115,6 +116,9 @@ export function normalizeTableFilenames(draft: string, pages: readonly ReviewPag
     texts.set(page, text);
     files.set(id, { name, texts });
   }
+  // Keep a pathological table with hundreds of bad labels from scanning a
+  // large textbook once per row. Exhaustion leaves the remaining labels alone.
+  let searchBudget = 12_000_000;
   for (const { index, cells } of rows.slice(2)) {
     const name = cells[2].trim();
     const label = cells[3].trim();
@@ -123,8 +127,27 @@ export function normalizeTableFilenames(draft: string, pages: readonly ReviewPag
     if (!cells[1].trim() || !plainTableName(name) || !/^[1-9]\d{0,6}$/u.test(label) ||
         length < 8 || length > 25 || /[\r\n\u2028\u2029]/u.test(quote)) continue;
     const file = files.get(tableNameKey(name));
-    if (!file || file.name === name || !plainTableName(file.name) ||
-        !file.texts.get(Number(label))?.includes(quote)) continue;
+    if (!file || !plainTableName(file.name)) continue;
+    const declared = file.texts.get(Number(label));
+    if (!declared?.trim()) continue;
+    if (!declared.includes(quote)) {
+      // A soft wrap is not a reason to move a quote. Only relocate a literal
+      // string within the same file if every other candidate is ruled out.
+      const compact = tableNameKey(quote);
+      let match: number | undefined;
+      for (const [number, text] of file.texts) {
+        searchBudget -= text.length;
+        if (searchBudget < 0) { match = undefined; break; }
+        if (!tableNameKey(text).includes(compact)) continue;
+        if (match || !text.includes(quote) || !Number.isSafeInteger(number) || number < 1) {
+          match = undefined;
+          break;
+        }
+        match = number;
+      }
+      if (!match) continue;
+      cells[3] = cells[3].replace(label, String(match));
+    }
     cells[2] = cells[2].replace(name, () => file.name);
     lines[index] = cells.join("|");
   }

@@ -109,3 +109,25 @@ describe("normalizeTableFilenames", () => {
     }
   });
 });
+
+describe("table page correction", () => {
+  const name = "系统笔记.pptx";
+  const quote = "系统的响应绝对可和";
+  const table = ["| 考点 | 文件名 | 页码 | 原句 |","| --- | --- | --- | --- |",
+    "| 稳定的前提 | 系统笔记.pptx | 2 | 系统的响应绝对可和 |"].join("\n");
+  const target = { name, page: 3, text: "结论：" + quote + "。" };
+  const wrong = { name, page: 2, text: "本页只有定义" };
+  it("only relocates a unique literal quotation within the same identified document", () => {
+    const actual = normalizeTableFilenames(table, [wrong, target]);
+    expect(actual).toBe(table.replace("| 2 |", "| 3 |"));
+    expect(auditReview(actual, [wrong, target]).issues).toEqual([]);
+  });
+  it("does not guess across files, missing pages, line breaks, duplicate hits or ambiguous titles", () => {
+    for (const snapshot of [
+      [wrong, { ...target, name: "另一份.pptx" }], [target], [wrong, target, { ...target, page: 4 }],
+      [wrong, target, { ...target, page: 4, text: "系统的响应\n绝对可和" }],
+      [wrong, { ...target, text: "系统的响应\n绝对可和" }], [wrong, target, { ...target, page: 4, name: "系统 笔记.pptx" }],
+      [wrong, target, { ...target, text: "另一段" }], [wrong, { ...target, page: 0 }],
+    ]) expect(normalizeTableFilenames(table, snapshot)).toBe(table);
+  });
+});

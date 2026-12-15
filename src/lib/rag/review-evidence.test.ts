@@ -164,3 +164,68 @@ describe("auditReview", () => {
     expect(evidence).toContain(last);
   });
 });
+
+describe("same-section shorthand citations", () => {
+  const pages = [page("甲.pdf"), page("甲.pdf", 2), page("甲.pdf", 3), page("乙.pdf", 4)];
+
+  it("resolves inline and successive groups to their own line, with a fresh file taking precedence", () => {
+    const audit = auditReview([
+      "## 章节",
+      "甲出自《甲.pdf》第1页。",
+      "",
+      "结论出自同上 第 2 页。补充出自同上第3页。另一项出自《乙.pdf》第4页。",
+      "来源：同上 第4页。",
+    ].join("\n"), pages);
+    expect(audit.checkedReferences).toBe(5);
+    expect(audit.issues).toEqual([]);
+    expect(audit.citedPages.get(2)).toEqual([pages[0]]);
+    expect(audit.citedPages.get(4)).toEqual([pages[1], pages[2], pages[3]]);
+    expect(audit.citedPages.get(5)).toEqual([pages[3]]);
+  });
+
+  it("checks page groups and quotes without absorbing unrelated page labels", () => {
+    const audit = auditReview("出处：甲.pdf 第1页\n同上第2页（例）、第3页，原句：“出自同上第99页”。第10页另述。", [
+      ...pages.slice(0, 2), page("甲.pdf", 3, "出自同上第99页"),
+    ]);
+    expect(audit.checkedReferences).toBe(2);
+    expect(audit.checkedQuotes).toBe(1);
+    expect(audit.issues).toEqual([]);
+    expect(audit.citedPages.get(2)?.map(p => p.page)).toEqual([2, 3]);
+  });
+
+  it.each(["### §1.2 新节", "## 总结", "§1.3 序列", "**第二节 标题**", "1.4 新节"])(
+    "never crosses %s", header => {
+      const audit = auditReview(`出处：甲.pdf 第1页\n${header}\n出自同上第2页`, pages);
+      expect(audit.citedPages.has(3)).toBe(false);
+      expect(audit.issues.join()).toContain("第3行");
+    },
+  );
+
+  it.each(["", "出自《甲.pdf》第1页、《乙.pdf》第4页。", "出自《甲.pdf》第1页。出自《未知.pdf》第1页。",
+    "出自《甲.pdf》第1页。出自《乙.pdf》。", "出自《甲.pdf》第1页。\n参见《乙.pdf》。", "出自《甲.pdf》第1页。出自《无后缀》第4页。",
+    "出自《甲.pdf》第1页。出自同上第2页、《乙.pdf》第4页。", "出处：甲.pdf 第1、9页"])(
+    "declines an absent or ambiguous antecedent: %s", previous => {
+      const audit = auditReview(previous + "\n出自同上第2页", pages);
+      const line = previous.split("\n").length + 1;
+      expect(audit.issues.join()).toContain(`第${line}行`);
+      expect(audit.citedPages.has(line)).toBe(false);
+    },
+  );
+
+  it.each(["第2、9页", "第9页", "第3–2页", "第1-9000页", "", "第" + " ".repeat(200) + "3页"])(
+    "does not carry a failed shorthand or accept a partial page list: %s", label => {
+      const audit = auditReview(`出自《甲.pdf》第1页。\n出自同上 ${label}。\n出自同上 第2页。`, pages);
+      expect(audit.checkedReferences).toBe(3);
+      expect(audit.issues).toEqual([expect.stringContaining("第2行"), expect.stringContaining("第3行")]);
+      expect([...audit.citedPages.keys()]).toEqual([1]);
+    },
+  );
+
+  it("does not bind ambiguous page identities or reinterpret a quote-table filename", () => {
+    const audit = auditReview("出处：甲.pdf 第1页\n出自同上第2页\n同上第3页", [...pages, page("甲.pdf", 2)]);
+    expect(audit.issues.join()).toContain("不唯一");
+    expect([...audit.citedPages.keys()]).toEqual([1]);
+    const tab = auditReview("出处：甲.pdf 第1页\n" + table("这是当前页上可核对").replace("讲义.pdf", "同上"), pages);
+    expect(tab.issues.join()).toContain("未匹配授权文件名");
+  });
+});

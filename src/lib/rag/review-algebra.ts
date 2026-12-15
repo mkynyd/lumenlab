@@ -122,12 +122,60 @@ function witness(a: Term, b: Term): string | null {
   return [...a.vars].map(v => v + "=" + sample(v, different[0])).join("，");
 }
 
+// Only compare a pair of solved recurrences with one feedback term and
+// one distinct input term. Matching names alone do not imply equivalence.
+function recurrence(formula: string) {
+  const text = formula.replace(/\\(?:left|right|cdot|times)\b|\\[,!;]|\s|\*/g, "")
+    .replace(/−/g, "-").replace(/\[([nk](?:[+-]\d{1,2})?)\]/g, "($1)");
+  const lhs = /^([A-Za-z])\(([nk])([+-]\d{1,2})?\)=(.+)$/.exec(text);
+  if (!lhs) return null;
+  const [, output, index, offset, rhs] = lhs;
+  const term = /([+-]?)([A-Za-z]|\d{1,4}(?:\.\d{1,4})?)?([A-Za-z])\(([nk])([+-]\d{1,2})?\)/y;
+  const terms = new Map<string, { coefficient: string; offset: number }>();
+  for (let i = 0; i < 2; i++) {
+    const m = term.exec(rhs);
+    if (!m || m[4] !== index || (i && !m[1]) || terms.has(m[3])) return null;
+    const coefficient = (m[1] === "-" ? "-" : "") + (m[2] ?? "1");
+    terms.set(m[3], { coefficient, offset: Number(m[5] ?? 0) });
+  }
+  const feedback = terms.get(output);
+  if (term.lastIndex !== rhs.length || !feedback) return null;
+  terms.delete(output);
+  const [[input, signal]] = terms;
+  if (output === index || input === index || Number(feedback.coefficient) === 0 || Number(signal.coefficient) === 0) return null;
+  if ([output, index, input].some(x => feedback.coefficient.includes(x) || signal.coefficient.includes(x))) return null;
+  return { output, index, offset: Number(offset ?? 0), feedback, input, signal };
+}
+
+function shiftHint(line: string): string | null {
+  if (line.length > 720 || line.split("=").length !== 3 ||
+      /不.{0,5}等价|非等价|不等同|不一致|不同|不相同|分别举例|另[一例题]|各自|独立|反例|错误|不能|两例|两个例|两道/.test(line) ||
+      (line.match(/例\s*\d/g)?.length ?? 0) > 1) return null;
+  const equivalent = /等价|改写为|整体平移|整体移位|⇔|\\(?:Longleftrightarrow|Leftrightarrow|iff)\b/.test(line);
+  if (!equivalent && !(line.includes("前向") && line.includes("后向") &&
+      /同一|同题|例\s*\d|同例/.test(line))) return null;
+  const formulas = Array.from(line.matchAll(/(\${1,2})([^$\n]{1,180})\1/g), m => m[2])
+    .flatMap(f => f.split(/⇔|\\(?:Longleftrightarrow|Leftrightarrow|iff)\b/))
+    .filter(f => f.includes("="));
+  if (formulas.length !== 2) return null;
+  const [a, b] = formulas.map(recurrence);
+  if (!a || !b || a.output !== b.output || a.index !== b.index || a.input !== b.input ||
+      a.feedback.coefficient !== b.feedback.coefficient || a.signal.coefficient !== b.signal.coefficient) return null;
+  const shift = b.offset - a.offset;
+  const inputShift = b.signal.offset - a.signal.offset;
+  if (!shift || shift !== b.feedback.offset - a.feedback.offset || shift === inputShift) return null;
+  return "若两式表示同一递推的整体移位，输出 " + a.output + " 两项下标变化均为 " +
+    shift + "，输入 " + a.input + " 的下标变化为 " + inputShift + "。请核对输入取样时刻及两式是否等价。";
+}
+
 export function algebraReviewHints(line: string): string[] {
   if (line.length > 4096 || !line.includes("=")) return [];
   const bindings = new Map<string, Term>();
   const initial = new Map<string, string>();
   let checked = 0;
   const math = line.replace(/\\[()[\]]/g, "$");
+  const shift = shiftHint(math);
+  if (shift) return [shift];
   let last = 0;
   for (const match of math.matchAll(/(\${1,2})([^$\n]{1,640})\1/g)) {
     if (++checked > 24) break;
@@ -319,4 +367,32 @@ export function contradictsAssignments(line: string): boolean {
     if (total[0]) mismatch = true;
   }
   return mismatch && rows.length === names.size && determined(rows, names);
+}
+
+/** A bare fraction in generated prose is emitted as literal TeX by Pandoc.
+ * Only delimit a complete simple equation. Never infer or alter any operands. */
+export function delimitReviewFractions(draft: string) {
+  if (!draft.includes("\\frac{")) return draft;
+  const equation = /(^|[\s，。；：])([A-Za-z](?:\([A-Za-z]\))? *= *\\frac\{[A-Za-z0-9.+^-]{1,40}\}\{[A-Za-z0-9.+^-]{1,40}\})(?= *[，。；、→]| *$)/gu;
+  let fence = "", math = "";
+  return draft.split("\n").map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+      return line;
+    }
+    if (marker) { fence = marker; return line; }
+    if (/^ {4}|^\t|[`<>|]|\\\$/.test(line)) return line;
+    const inMath = !!math;
+    for (const [token] of line.matchAll(/\$\$?|\\[[\]()]/gu)) {
+      if (math) {
+        if (math === token) math = "";
+      } else math = token === "\\[" ? "\\]" : token === "\\(" ? "\\)" : token;
+    }
+    // Stop at the first math delimiter. Avoid touching later quoted formulas.
+    if (inMath || math || !line.includes("\\frac{") || /[《“]|(?:出处|来源)[：:]/u.test(line)) return line;
+    const end = line.search(/\$|\\[[\]()]/u);
+    const start = end < 0 ? line : line.slice(0, end);
+    return start.replace(equation, (_, space, expr) => space + "$" + expr + "$") + line.slice(start.length);
+  }).join("\n");
 }

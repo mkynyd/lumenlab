@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { algebraReviewHints as hints, contradictsAssignments as contradicts } from "./review-algebra";
+import { delimitReviewFractions, algebraReviewHints as hints, contradictsAssignments as contradicts } from "./review-algebra";
 
 const tex = String.raw;
 
@@ -81,5 +81,51 @@ describe("contradictsAssignments", () => {
       "$2x=1, x+y=2$ 得 $x=1$", "$2x=1$，反例 $x=1$", "$2x=1$，$x=1=x$",
       "$3x=1$，$x=1$".padEnd(5000), "$2x=1,x^6=2$ 得 $x=9999999$",
     ]) expect(contradicts(row)).toBe(false);
+  });
+});
+
+describe("recurrence shift hints", () => {
+  const back = "$y(n)=x(n)+ay(n-1)$";
+  const forward = "$y(n+1)=x(n)+ay(n)$";
+  it("compares both output indices and the input index of the same example", () => {
+    const pair = "例：" + back + " 为一阶后向差分方程，" + forward + " 为一阶前向差分方程（例7-3-1）。";
+    expect(hints(pair)[0]).toContain("输入 x 的下标变化为 0");
+    expect(hints(pair.replace("=x(n)+ay(n)", "=x(n+1)+ay(n)"))).toEqual([]);
+    expect(contradicts(pair)).toBe(false);
+  });
+
+  it("accepts alternate symbols, signs and reordered terms only for a stated equivalence", () => {
+    const pair = tex`\[r[k+2]=0.3r[k+1]-v[k]\iff r[k]=-v[k-1]+0.3r[k-1]\]`;
+    expect(hints(pair)[0]).toContain("均为 -2");
+    expect(hints(pair.replace("v[k-1]", "v[k-2]"))).toEqual([]);
+  });
+
+  it("skips unrelated, negative, ambiguous and nonmatching pairs", () => {
+    for (const pair of [
+      back + "，" + forward, back + " 不等价于 " + forward,
+      "后向差分方程 " + back + "；前向差分方程 " + forward,
+      "例1 后向差分方程 " + back + "；例2 前向差分方程 " + forward,
+      back + "等价于" + forward.replace("ay(n)", "by(n)"),
+      back + "等价于" + forward.replace("ay(n)", "ay(n-1)"),
+      back + "等价于" + forward.replace("x(n)", "x(n)+x(n-1)"),
+      "$x(n)=x(n)+x(n-1)$ 等价于 $x(n+1)=x(n)+x(n)$",
+      "前向差分 $x(n+1)-x(n)=u(n)$，后向差分 $x(n)-x(n-1)=u(n)$",
+    ]) expect(hints(pair)).toEqual([]);
+  });
+});
+
+describe("delimitReviewFractions", () => {
+  const eq = tex`H(z)=\frac{z+4}{z+0.3}`;
+  it("repairs the missing delimiters before a second, already delimited expression", () => {
+    const draft = "例题：框图 " + eq + " → $h=1$";
+    const result = "例题：框图 $" + eq + "$ → $h=1$";
+    expect(delimitReviewFractions(draft)).toBe(result);
+    expect(delimitReviewFractions(result)).toBe(result);
+  });
+  it("leaves examples of code, prose quotes, partial equations and math untouched", () => {
+    const draft = ["```tex", eq, "```", "    " + eq, "示例 `" + eq + "`", "“" + eq + "”",
+      "公式 " + eq + " + 2", "$$", eq, "$$", "\\[", eq, "\\]", "$A = " + eq + "$", "出处：" + eq,
+      "| 1 | " + eq + " |"].join("\n");
+    expect(delimitReviewFractions(draft)).toBe(draft);
   });
 });
