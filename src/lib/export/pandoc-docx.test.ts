@@ -11,6 +11,7 @@ vi.mock("@/lib/export/mermaid-image", () => ({
 
 import {
   markdownToPandocDocx,
+  protectTableMath,
   normalizeHtmlTablesForPandoc,
 } from "@/lib/export/pandoc-docx";
 
@@ -30,6 +31,29 @@ describe("Pandoc DOCX exporter", () => {
         "<table><tr><th>名称</th><th>说明</th></tr><tr><td>Agent</td><td>执行任务</td></tr></table>"
       )
     ).toBe("| 名称 | 说明 |\n| --- | --- |\n| Agent | 执行任务 |");
+  });
+
+  it("keeps literal dollars, escaped separators and code out of table math", () => {
+    const table = ["item | value", "--- | ---", "fee | $3 to $7",
+      "code | `$|a|$`", "text | a\\|b", "math | $\\|x\\|$"].join("\n");
+    const fence = ["~~~md", table, "x | $|x|$", "~~~"].join("\n");
+    const content = [fence, "", "$|x|$", "", table, "x | $|x|$"].join("\n");
+    expect(protectTableMath(content)).toBe(content.slice(0, -5) + "$\\|x\\|$");
+  });
+
+  it("retains absolute values and later columns as editable Word math in GFM tables", async () => {
+    const buffer = await markdownToPandocDocx([
+      "| 类型 | 方程 | 来源 |", "| --- | --- | --- |",
+      "| 缩放 | $\\delta(at)=\\frac{1}{|a|}\\delta(t)$ | 末列甲 |",
+      "| 收敛 | $0<|z|<1$ 和 $|x|$ | 末列乙 |",
+    ].join("\n"), { editableTables: true });
+    const xml = new AdmZip(buffer).readAsText("word/document.xml");
+    expect(xml.match(/<m:oMath>/g)).toHaveLength(3);
+    expect(xml).toContain("<m:f>");
+    expect(xml).toContain("末列甲");
+    expect(xml).toContain("末列乙");
+    expect(xml).not.toContain("\\frac");
+    expect(xml).not.toContain("$");
   });
 
   it("embeds LumenFlow diagrams as DOCX media", async () => {

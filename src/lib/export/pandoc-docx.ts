@@ -116,6 +116,38 @@ function materializeLumenFlowDiagrams(content: string, workdir: string) {
   return { normalized, writes };
 }
 
+// GFM splits cells before Pandoc parses TeX. Escape only pipes within
+// complete math spans. The table reader consumes the escape before texmath.
+export function protectTableMath(content: string) {
+  const lines = content.split("\n");
+  let fence: string | undefined;
+  const protect = (line: string) => line.replace(
+    /\\.|(`+)[^`]*?\1|(\$\$?)(?![\s$])(?:\\.|[^$\\`])+?(?<!\s)\2(?![\d$])/g,
+    (span, _code, math) => math ? span.replace(/\\.|\|/g, (token: string) => token === "|" ? "\\|" : token) : span,
+  );
+  for (let i = 0; i < lines.length; i++) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (fence) {
+      if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      continue;
+    }
+    if (!lines[i].includes("|") || /^ {4}|^\t/.test(lines[i])) continue;
+    if (!/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(lines[i + 1] ?? "")) continue;
+    lines[i] = protect(lines[i]);
+    i += 2;
+    while (i < lines.length && lines[i].includes("|") && !/^ {0,3}(`{3,}|~{3,})/.test(lines[i])) {
+      lines[i] = protect(lines[i]);
+      i++;
+    }
+    i--;
+  }
+  return lines.join("\n");
+}
+
 function tableCells(line: string) {
   return line
     .trim()
@@ -388,7 +420,7 @@ export async function markdownToPandocDocx(
   try {
     let normalized = normalizeHtmlTablesForPandoc(content);
     const tables = options.editableTables
-      ? { normalized, writes: [] }
+      ? { normalized: protectTableMath(normalized), writes: [] }
       : materializeMarkdownTables(normalized, workdir);
     await Promise.all(tables.writes);
     const diagrams = materializeLumenFlowDiagrams(tables.normalized, workdir);
