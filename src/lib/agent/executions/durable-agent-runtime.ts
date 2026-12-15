@@ -1,3 +1,4 @@
+import { safeTextPrefix } from "@/lib/text-boundary";
 import { readArtifactDownload } from "@/lib/artifacts/download";
 import { permitsIntelligentUI } from "@/lib/chat/intelligent-ui/authoring";
 import { LOGIC_OVERVIEW_PROMPT } from "@/lib/quick-actions";
@@ -53,7 +54,9 @@ import { AgentExecutionRetryPolicy } from "./retry-policy";
 import { createPaperFormattingHandler } from "@/lib/paper/formatting-handler";
 import { createDurableResearchExecutionHandler, projectResearchRunExecutionFailure } from "@/lib/research/durable-handler";
 
-const OUTPUT_CHUNK_SIZE = 16_000;
+// Each durable string is limited to 20k UTF-16 units and the encoded
+// envelope to 64 KiB. Allow for six bytes per JSON-escaped control character.
+const OUTPUT_CHUNK_SIZE = 8_000;
 /** 增量落盘的分段阈值：攒够字符数或距上次写入超过该间隔即写入事件存储 */
 const LIVE_SEGMENT_MIN_CHARS = 400;
 const LIVE_FLUSH_INTERVAL_MS = 300;
@@ -377,8 +380,10 @@ function eventKey(serialized: string) {
 function splitText(value: string): string[] {
   if (!value) return [];
   const chunks: string[] = [];
-  for (let index = 0; index < value.length; index += OUTPUT_CHUNK_SIZE) {
-    chunks.push(value.slice(index, index + OUTPUT_CHUNK_SIZE));
+  while (value) {
+    const part = safeTextPrefix(value, OUTPUT_CHUNK_SIZE);
+    chunks.push(part);
+    value = value.slice(part.length);
   }
   return chunks;
 }
@@ -964,17 +969,21 @@ export function createDurableAgentExecutionHandler(input: {
       if (!force && state.buffer.length < LIVE_SEGMENT_MIN_CHARS && !due) {
         return;
       }
-      const segment = state.buffer;
-      const key = `${kind}:a${attempt}:${state.sequence}`;
       try {
-        await context.appendEvent({
-          key,
-          type: kind,
-          payload: { text: segment },
-        });
-        state.buffer = "";
-        state.sequence += 1;
-        lastLiveFlushAt = Date.now();
+        // A verified semester review may arrive as a single long delta.
+        // Advance only after each successful write so retries resume at the
+        // failed segment, with exactly the same idempotency key.
+        while (state.buffer) {
+          const segment = safeTextPrefix(state.buffer, OUTPUT_CHUNK_SIZE);
+          await context.appendEvent({
+            key: `${kind}:a${attempt}:${state.sequence}`,
+            type: kind,
+            payload: { text: segment },
+          });
+          state.buffer = state.buffer.slice(segment.length);
+          state.sequence += 1;
+          lastLiveFlushAt = Date.now();
+        }
       } catch (error) {
         // 租约丢失必须上抛终止；其余写入失败保留缓冲，下一分段继续，
         // 内容不丢（仅延迟），避免瞬时 DB 抖动杀死整个执行。

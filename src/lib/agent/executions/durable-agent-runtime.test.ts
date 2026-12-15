@@ -1,3 +1,4 @@
+import { parseDurableAgentEvent } from "./event-codec";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -261,6 +262,37 @@ describe("durable Agent runtime bridge", () => {
     expect(researchHandler).toHaveBeenCalledWith(context);
     expect(runMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ kind: "rescheduled" });
+  });
+
+  it("replays a single reviewed long answer in codec-safe segments even after an append retry", async () => {
+    const answer = "文".repeat(7999) + "📚" + "公式与条件".repeat(12000);
+    const text: string[] = [];
+    let retry = true;
+    const result = await createDurableAgentExecutionHandler({
+      run: vi.fn(async () => run((async function* () {
+        yield { type: "text_delta" as const, text: answer };
+      })(), "completed")),
+      recordUsage: vi.fn(), loadToolSnapshot,
+    })({
+      execution: execution(), signal: new AbortController().signal, saveCheckpoint: vi.fn(),
+      appendEvent: async value => {
+        if (value.type !== "assistant_text") return;
+        if (retry && text.length === 1) {
+          retry = false;
+          throw new Error("temporary append failure");
+        }
+        const { payload } = parseDurableAgentEvent({
+          schemaVersion: 1, agentExecutionId: "e", type: value.type, sequence: text.length + 1, payload: value.payload,
+        });
+        expect(value.key).toBe("assistant_text:a1:" + text.length);
+        const part = (payload as { text: string }).text;
+        expect(part).not.toMatch(/[\ud800-\udfff]/u);
+        text.push(part);
+      },
+    });
+    expect(result.kind).toBe("completed");
+    expect(retry).toBe(false);
+    expect(text.join("") === answer).toBe(true);
   });
 
   it("flushes large text output as multiple live segments during the run", async () => {
