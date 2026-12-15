@@ -468,7 +468,7 @@ function RegisterFlow() {
       {step === 0 && <div className="mb-5 flex gap-2" role="group" aria-label="注册方式">
         {(["email", "phone"] as const).map((type) => <button key={type} type="button"
           aria-pressed={method === type}
-          className={`h-9 flex-1 rounded-md px-3 text-sm transition-colors ${method === type ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)]" : "text-[var(--color-text-secondary)] hover:bg-[var(--color-interaction-hover)]"}`}
+          className={`h-9 flex-1 rounded-md px-3 text-sm transition-colors ${method === type ? "bg-[var(--color-accent-muted)] text-[var(--color-accent-hover)]" : "text-[var(--color-text-secondary)] hover:bg-[var(--color-interaction-hover)]"}`}
           onClick={() => { setMethod(type); setEmail(""); setCode(""); setTicket(null); setError(null); setErrorField(null); setPassword(""); setConfirmPassword(""); }}>
           {type === "email" ? "邮箱" : "手机号"}
         </button>)}

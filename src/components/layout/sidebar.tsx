@@ -710,7 +710,7 @@ export function Sidebar({
           {activeSection !== "learning" && <>
           <SidebarGroup className="shrink-0 px-2 pb-1 pt-1">
             <div className="flex items-center justify-between gap-1">
-              <SidebarGroupLabel className="h-8 px-2 pb-0 text-xs font-medium text-[var(--color-text-tertiary)]">
+              <SidebarGroupLabel className="h-8 px-2 pb-0 text-xs font-medium text-[var(--color-text-secondary)]">
                 {activeSection === "chat"
                   ? "最近对话"
                   : activeSection === "research"
@@ -834,7 +834,7 @@ export function Sidebar({
                   ))}
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-2 text-sm text-[var(--color-text-tertiary)]">
+                <p className="px-2 py-2 text-sm text-[var(--color-text-secondary)]">
                   暂无对话
                 </p>
               )
@@ -857,7 +857,7 @@ export function Sidebar({
                   <SidebarMenuItem><SidebarMenuButton asChild><Link href="/research#history" onClick={onClose}>全部研究</Link></SidebarMenuButton></SidebarMenuItem>
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-tertiary)]">暂无研究工作区<br />点击右上角 + 开始研究</p>
+                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-secondary)]">暂无研究工作区<br />点击右上角 + 开始研究</p>
               )
             ) : activeSection === "papers" ? (
               paperWorkspaces.length > 0 ? (
@@ -874,7 +874,7 @@ export function Sidebar({
                   ))}
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-tertiary)]">暂无论文<br />点击右上角 + 创建论文</p>
+                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-secondary)]">暂无论文<br />点击右上角 + 创建论文</p>
               )
             ) : activeSection === "tools" ? (
               conversions.length > 0 ? (
@@ -929,7 +929,7 @@ export function Sidebar({
                   ))}
                 </SidebarMenu>
               ) : (
-                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-tertiary)]">
+                <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-secondary)]">
                   暂无转换记录
                   <br />
                   上传 PDF 开始转换
@@ -996,7 +996,7 @@ export function Sidebar({
                 ))}
               </SidebarMenu>
             ) : (
-              <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-tertiary)]">
+              <p className="px-2 py-8 text-center text-xs leading-5 text-[var(--color-text-secondary)]">
                 暂无项目
                 <br />
                 点击「新建项目」创建空间

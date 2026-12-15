@@ -48,7 +48,6 @@ import type {
   FileLibrarySort,
   FileLibraryStatus,
 } from "@/lib/api/types";
-import { cn } from "@/lib/utils";
 
 const MIME_GROUP_LABELS: Record<FileLibraryMimeGroup, string> = {
   document: "文档",
@@ -655,7 +654,7 @@ export function FileLibraryView() {
             <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => void confirmBatchDelete()}
-              className={cn("bg-[var(--color-error)] text-white")}
+              variant="destructive"
             >
               删除
             </AlertDialogAction>

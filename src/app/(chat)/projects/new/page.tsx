@@ -305,7 +305,7 @@ export default function NewProjectPage() {
                     className={cn(
                       "w-full text-left rounded-[var(--radius-md)] p-3 transition-colors duration-150",
                       selectedActions.has(index)
-                        ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)] font-semibold"
+                        ? "bg-[var(--color-accent-muted)] text-[var(--color-accent-hover)] font-semibold"
                         : "bg-[var(--color-project-control)] hover:bg-[var(--color-project-surface-hover)]"
                     )}
                   >

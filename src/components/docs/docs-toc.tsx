@@ -110,7 +110,7 @@ export function DocsToc({ headings, className }: DocsTocProps) {
                 className={cn(
                   "block rounded-[var(--radius-sm)] py-1 pl-2 pr-2 text-[13px] transition-colors",
                   activeId === heading.id
-                    ? "bg-[var(--color-accent-muted)] font-medium text-[var(--color-accent)]"
+                    ? "bg-[var(--color-accent-muted)] font-medium text-[var(--color-accent-hover)]"
                     : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]"
                 )}
                 onClick={(event) => {

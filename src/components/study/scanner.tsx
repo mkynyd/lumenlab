@@ -311,7 +311,7 @@ export function StudyScanner({
                   height: `${region.height * 100}%`,
                 }}
               >
-                <span className="bg-blue-500 px-1 text-xs text-white">
+                <span className="bg-[var(--color-accent)] px-1 text-xs text-[var(--color-accent-contrast)]">
                   {region.index + 1} ·{" "}
                   {region.role === "question"
                     ? "题目"

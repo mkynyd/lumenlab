@@ -47,7 +47,7 @@ export function LumenFlowDiagram({ code, isStreaming = false, embedded = false }
             <div className={`w-full max-w-sm rounded-lg px-3 py-2.5 text-center text-sm leading-snug font-semibold [overflow-wrap:anywhere]
               ${embedded
                 ? node.tone === "primary" ? "bg-[var(--color-accent-soft)]" : "bg-[var(--color-panel-muted)]"
-                : node.tone === "primary" ? "bg-[var(--color-brand)] text-white shadow-[var(--shadow-panel)]" : "bg-[var(--color-panel)] shadow-[var(--shadow-panel)]"}`}>
+                : node.tone === "primary" ? "bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[var(--shadow-panel)]" : "bg-[var(--color-panel)] shadow-[var(--shadow-panel)]"}`}>
               {node.label}
             </div>
             {index < diagram.nodes.length - 1 && (

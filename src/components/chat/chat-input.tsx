@@ -100,16 +100,16 @@ function AttachmentPreviewChip({
             className="size-full object-cover"
           />
         )}
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-[var(--color-overlay)]/80 to-transparent px-1 pb-0.5 pt-3 text-[10px] leading-3 text-[var(--color-surface)] opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+        <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/65 px-1 py-0.5 text-[10px] leading-3 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
           {attachment.name}
         </span>
         <button
           type="button"
           onClick={onRemove}
           aria-label={`移除附件 ${attachment.name}`}
-          className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-[var(--color-overlay)]/70 text-[var(--color-surface)] transition-colors hover:bg-[var(--color-overlay)]"
+          className="group/remove absolute right-0.5 top-0.5 flex size-5 items-start justify-end focus-visible:bg-transparent! focus-visible:outline-none!"
         >
-          <X size={12} />
+          <X className="size-5 rounded-full bg-black/65 p-1 text-white group-hover/remove:bg-black/80 group-focus-visible/remove:bg-[var(--color-accent)] group-focus-visible/remove:text-[var(--color-accent-contrast)]" />
         </button>
       </span>
     );
@@ -469,11 +469,9 @@ export function ChatInput({
         {isDragActive && (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[var(--radius-xl)] bg-[var(--color-overlay)]/50"
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[inherit] bg-[var(--color-accent-soft)] text-sm font-medium text-[var(--color-text-primary)]"
           >
-            <span className="text-sm font-medium text-[var(--color-surface)]">
-              释放以上传文件
-            </span>
+            释放以上传文件
           </div>
         )}
         {attachments.length > 0 && (

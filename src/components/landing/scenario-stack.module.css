@@ -20,7 +20,7 @@
 .conversion { background: #433d3d; color: #fff6ec; }
 .lab { scroll-margin-top: 5.5rem; background: var(--color-panel); color: var(--color-text-primary); display: flex; flex-direction: column; }
 .question { color: var(--color-text-secondary); }
-.instrument { margin: auto 0; }
+.instrument { margin: auto 0; --muted-foreground: var(--color-text-secondary); }
 .evidence { color: #263f63; }
 .paper { color: #554939; }
 @media (min-width: 800px) {

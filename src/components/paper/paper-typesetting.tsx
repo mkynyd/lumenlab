@@ -96,7 +96,7 @@ export function PaperTypesetting({ initialVariant = "", initialSchool = "" }: { 
                   可以查看学校模板的验证进度，或在聊天中上传格式要求。
                 </p>
                 <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <Link href="/chat" className="inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-accent)] px-4 text-sm font-medium text-white transition-opacity hover:opacity-90">去聊天，让 AI 按学校要求帮你排版</Link>
+                  <Link href="/chat" className="inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-accent-contrast)] transition-colors hover:bg-[var(--color-accent-hover)] focus-visible:bg-[var(--color-accent-hover)]! focus-visible:outline-none!">去聊天，让 AI 按学校要求帮你排版</Link>
                   <Link href="/papers/templates" className="inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-bg)] px-4 text-sm text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)]">查看模板验证进度</Link>
                 </div>
               </div>
@@ -111,7 +111,7 @@ export function PaperTypesetting({ initialVariant = "", initialSchool = "" }: { 
                 type="button"
                 aria-pressed={!showAll}
                 onClick={() => setShowAll((current) => !current)}
-                className={`inline-flex min-h-8 items-center rounded-full px-3 text-xs transition-colors ${!showAll ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)]" : "bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"}`}
+                className={`inline-flex min-h-8 items-center rounded-full px-3 text-xs transition-colors ${!showAll ? "bg-[var(--color-accent-muted)] text-[var(--color-accent-hover)]" : "bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"}`}
               >
                 只显示可提交模板
               </button>

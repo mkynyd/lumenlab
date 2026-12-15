@@ -22,7 +22,7 @@
 }
 
 :global(.dark) .glass {
-  background: color-mix(in srgb, var(--color-panel) 44%, transparent);
+  background: color-mix(in srgb, var(--color-panel) 74%, transparent);
   box-shadow: 0 7px 22px rgb(0 0 0 / 0.18), inset 0 1px 0 rgb(213 230 255 / 0.15);
 }
 

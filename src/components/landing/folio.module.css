@@ -18,6 +18,7 @@
 .intro { grid-row: 1; align-self: end; padding-bottom: clamp(1.5rem, 4svh, 3rem); text-align: center; }
 .mark { display: block; width: clamp(2.8rem, 4.5vw, 4rem); height: auto; margin: 0 auto clamp(.8rem, 2.2vh, 1.5rem); }
 .title { margin: 0; text-wrap: balance; font-size: clamp(2.6rem, 4.9vw, 5.4rem); line-height: 1.14; font-weight: 650; letter-spacing: -.045em; color: var(--color-text-primary); }
+:global(.light) .title { --color-accent: var(--color-accent-hover); }
 /* The rotating word animates its own width, so it must never break mid-word. */
 .rotate { white-space: nowrap; }
 .intro p { margin: clamp(.85rem, 2vh, 1.35rem) auto 0; max-width: 28rem; padding: 0 1rem; text-wrap: balance; font-size: clamp(.88rem, 1.15vw, 1.05rem); line-height: 1.6; color: var(--color-text-secondary); }

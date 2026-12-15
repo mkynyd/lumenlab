@@ -34,7 +34,7 @@ export function ScenarioStack({ signedIn }: { signedIn: boolean }) {
     <section data-home-section="scroll" id="learning-how-to" className={`${layout.frame} ${styles.section}`}>
       <header className={styles.header}>
         <h2>读资料、做研究、交成果</h2>
-        <a href="#smart-ui" className="inline-flex items-center gap-2 text-sm text-[var(--color-accent)]"><BookOpen size={15}/>体验交互图示</a>
+        <a href="#smart-ui" className="inline-flex items-center gap-2 text-sm text-[var(--color-text-primary)] hover:underline"><BookOpen size={15}/>体验交互图示</a>
       </header>
       <div className={styles.grid}>
         <SmartUiSection />

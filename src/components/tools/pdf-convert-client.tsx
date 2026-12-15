@@ -322,7 +322,7 @@ export function PdfConvertClient({ conversions }: PdfConvertClientProps) {
             <p className="mt-3 max-sm:sr-only text-sm font-medium text-[var(--color-text-primary)]">
               {isConverting ? "正在转换，请保持页面打开" : "拖拽 PDF 到此处"}
             </p>
-            <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">
+            <p className="mt-1 text-xs leading-5 text-[var(--color-text-secondary)]">
               最大 200MB，最多 200 页
             </p>
             <Button

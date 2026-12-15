@@ -136,6 +136,19 @@ describe("ChatInput", () => {
     expect(next[0].previewUrl).toBe("blob:mock-preview");
   });
 
+  it("keeps the image label and remove icon legible over any preview", async () => {
+    const user = userEvent.setup();
+    render(<ChatInput onSend={vi.fn()} />);
+    pasteFiles(screen.getByRole("textbox"), [new File(["pixel"], "截图.png", { type: "image/png" })]);
+
+    const remove = screen.getByRole("button", { name: "移除附件 截图.png" });
+    expect(screen.getByText("截图.png")).toHaveClass("bg-black/65", "text-white", "group-focus-within:opacity-100");
+    expect(remove.querySelector("svg")).toHaveClass("bg-black/65", "text-white");
+    remove.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("img", { name: "截图.png" })).not.toBeInTheDocument();
+  });
+
   it("accepts an image exposed only as a clipboard item with no extension", () => {
     const onAttachmentsChange = vi.fn();
     render(<ChatInput onSend={vi.fn()} onAttachmentsChange={onAttachmentsChange} />);
@@ -213,7 +226,10 @@ describe("ChatInput", () => {
     const dock = container.querySelector(".workbench-input-dock");
     expect(dock).not.toBeNull();
     const file = new File(["%PDF-1.4"], "实验指导.pdf", { type: "application/pdf" });
+    fireEvent.dragEnter(dock as HTMLElement, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByText("释放以上传文件")).toHaveClass("bg-[var(--color-accent-soft)]", "text-[var(--color-text-primary)]");
     dropFiles(dock as HTMLElement, [file]);
+    expect(screen.queryByText("释放以上传文件")).not.toBeInTheDocument();
 
     expect(onAttachmentsChange).toHaveBeenCalledTimes(1);
     const next = onAttachmentsChange.mock.calls[0][0] as FileAttachment[];

@@ -37,7 +37,7 @@ const columns: { title: string; links: { label: string; href: string; external?:
 ];
 
 const linkClass =
-  "text-black underline-offset-4 transition-opacity duration-200 hover:underline focus-visible:underline focus-visible:outline-none";
+  "text-[var(--color-text-secondary)] underline-offset-4 transition-colors duration-200 hover:text-[var(--color-text-primary)] hover:underline focus-visible:underline focus-visible:outline-none!";
 
 export default function Footer5({ homeSection = false }: { homeSection?: boolean }) {
   const reduced = usePrefersReducedMotion();
@@ -47,20 +47,20 @@ export default function Footer5({ homeSection = false }: { homeSection?: boolean
       data-home-section={homeSection ? "scroll" : undefined}
       className={`${layout.frame} pb-6 pt-8`}
     >
-      <div className="rounded-[28px] bg-white/55 p-8 backdrop-blur-[var(--material-blur)] backdrop-saturate-[var(--material-saturate)] sm:p-12 lg:p-16">
+      <div className={`${layout.glassPanel} p-8 sm:p-12 lg:p-16`}>
         <div className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-8">
           <div className="flex flex-col space-y-6 sm:space-y-8">
             <Link href="/home" aria-label="LumenLab 首页" className="text-3xl">
               <BrandWordmark />
             </Link>
-            <p className="max-w-sm text-base font-normal leading-relaxed text-black sm:text-lg">
+            <p className="max-w-sm text-base font-normal leading-relaxed text-[var(--color-text-secondary)] sm:text-lg">
               把课程资料问成答案，存成成果。
             </p>
             <div className="flex items-center gap-4">
               <a
                 href={`mailto:${CONTACT_EMAIL}`}
                 aria-label={`联系邮箱 ${CONTACT_EMAIL}`}
-                className="flex size-10 items-center justify-center rounded-full bg-white text-black transition-colors duration-200 hover:bg-[var(--color-accent-soft)] focus-visible:outline-none"
+                className="flex size-10 items-center justify-center rounded-full bg-[var(--color-control)] text-[var(--color-text-primary)] transition-colors duration-200 hover:bg-[var(--color-accent-soft)] focus-visible:outline-none!"
               >
                 <Mail className="size-4" />
               </a>
@@ -70,7 +70,7 @@ export default function Footer5({ homeSection = false }: { homeSection?: boolean
           <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 sm:gap-12 lg:gap-16">
             {columns.map((column) => (
               <nav key={column.title} aria-label={column.title} className="flex flex-col space-y-4">
-                <h2 className="text-lg font-medium tracking-tight text-black">{column.title}</h2>
+                <h2 className="text-lg font-medium tracking-tight text-[var(--color-text-primary)]">{column.title}</h2>
                 <ul className="space-y-3">
                   {column.links.map((link) => (
                     <li key={link.href}>
@@ -92,12 +92,12 @@ export default function Footer5({ homeSection = false }: { homeSection?: boolean
         </div>
       </div>
 
-      <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm font-normal text-black">
+      <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm font-normal text-[var(--color-text-primary)]">
         <span>© 2026 LumenLab</span>
         <button
           type="button"
           onClick={() => window.scrollTo({ top: 0, behavior: reduced ? "instant" : "smooth" })}
-          className="inline-flex min-h-11 items-center gap-1.5 underline-offset-4 transition-opacity duration-200 hover:underline focus-visible:underline focus-visible:outline-none"
+          className="inline-flex min-h-11 items-center gap-1.5 underline-offset-4 transition-opacity duration-200 hover:underline focus-visible:underline focus-visible:outline-none!"
         >
           回到顶部
           <ArrowUp className="size-3.5" />

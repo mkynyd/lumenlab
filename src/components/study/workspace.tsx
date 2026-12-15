@@ -329,7 +329,7 @@ export function StudyWorkspace() {
               aria-pressed={tab === value}
               className={
                 tab === value
-                  ? "h-10 gap-3 bg-[var(--color-accent-muted)] ps-4 btn-optical-end text-[var(--color-accent)]"
+                  ? "h-10 gap-3 bg-[var(--color-accent-muted)] ps-4 btn-optical-end text-[var(--color-accent-hover)]"
                   : "h-10 gap-3 bg-transparent ps-4 btn-optical-end text-[var(--color-text-secondary)]"
               }
               onClick={() => {

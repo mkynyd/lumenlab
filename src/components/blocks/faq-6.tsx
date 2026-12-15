@@ -59,14 +59,14 @@ export default function FAQ6() {
   const [openIndex, setOpenIndex] = useState(0);
 
   return (
-    <section data-home-section="scroll" className={`${layout.frame} py-12 sm:py-16`}>
-      <div className="rounded-[28px] bg-white/55 backdrop-blur-[var(--material-blur)] backdrop-saturate-[var(--material-saturate)]">
+    <section id="faq" data-home-section="scroll" className={`${layout.frame} scroll-mt-20 py-12 sm:py-16`}>
+      <div className={layout.glassPanel}>
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-10">
           <div className="p-6 sm:p-8 lg:p-10">
-            <h2 className="text-2xl font-semibold tracking-tight text-black">
+            <h2 className="text-2xl font-semibold tracking-tight text-[var(--color-text-primary)]">
               用之前，先看这几个问题。
             </h2>
-            <p className="mt-3 max-w-md text-base font-normal leading-7 text-black">
+            <p className="mt-3 max-w-md text-base font-normal leading-7 text-[var(--color-text-secondary)]">
               文件格式、隐私和导出，都按实际实现回答。
             </p>
             <div className="mt-6 divide-y divide-[var(--color-border-light)] sm:mt-8">
@@ -74,20 +74,20 @@ export default function FAQ6() {
                 <a
                   key={channel.label}
                   href={channel.href}
-                  className="group flex items-center gap-4 rounded-2xl py-4 transition-colors duration-200 hover:bg-[var(--color-interaction-hover)] focus-visible:bg-[var(--color-accent-soft)] focus-visible:outline-none"
+                  className="group flex items-center gap-4 rounded-2xl py-4 transition-colors duration-200 hover:bg-[var(--color-interaction-hover)] focus-visible:bg-[var(--color-accent-soft)] focus-visible:outline-none!"
                 >
                   <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
                     <channel.icon className="size-4" />
                   </span>
-                  <span className="flex-1">
-                    <span className="block text-sm font-medium text-black">
+                  <span className="min-w-0 flex-1 wrap-anywhere">
+                    <span className="block text-sm font-medium text-[var(--color-text-primary)]">
                       {channel.label}
                     </span>
-                    <span className="mt-0.5 block text-sm font-normal text-black">
+                    <span className="mt-0.5 block text-sm font-normal text-[var(--color-text-secondary)]">
                       {channel.detail}
                     </span>
                   </span>
-                  <ArrowUpRight className="size-4 shrink-0 text-[var(--color-text-tertiary)] transition-colors duration-200 group-hover:text-[var(--color-accent)]" />
+                  <ArrowUpRight className="size-4 shrink-0 text-[var(--color-text-secondary)] transition-colors duration-200 group-hover:text-[var(--color-accent)]" />
                 </a>
               ))}
             </div>
@@ -104,17 +104,17 @@ export default function FAQ6() {
                     aria-expanded={isOpen}
                     aria-controls={`faq6-panel-${index}`}
                     onClick={() => setOpenIndex(isOpen ? -1 : index)}
-                    className="group flex w-full items-start gap-5 py-6 text-left focus-visible:bg-[var(--color-interaction-hover)] focus-visible:outline-none sm:gap-8 sm:py-7"
+                    className="group flex w-full items-start gap-5 py-6 text-left focus-visible:bg-[var(--color-interaction-hover)] focus-visible:outline-none! sm:gap-8 sm:py-7"
                   >
                     <span
-                      className={`w-8 shrink-0 pt-1 text-sm tabular-nums text-black ${
+                      className={`w-8 shrink-0 pt-1 text-sm tabular-nums text-[var(--color-text-secondary)] ${
                         isOpen ? "font-semibold" : "font-normal"
                       }`}
                     >
                       {String(index + 1).padStart(2, "0")}
                     </span>
                     <span
-                      className={`flex-1 text-base leading-snug text-black sm:text-lg ${
+                      className={`min-w-0 flex-1 text-base leading-snug text-[var(--color-text-primary)] sm:text-lg ${
                         isOpen ? "font-semibold" : "font-medium"
                       }`}
                     >
@@ -145,7 +145,7 @@ export default function FAQ6() {
                         }}
                         className="overflow-hidden"
                       >
-                        <p className="max-w-2xl pb-6 pl-13 text-sm font-normal leading-7 text-black sm:pb-7 sm:pl-16 sm:text-base">
+                        <p className="max-w-2xl pb-6 pl-13 text-sm font-normal leading-7 text-[var(--color-text-primary)] sm:pb-7 sm:pl-16 sm:text-base">
                           {faq.answer}
                         </p>
                       </motion.div>

@@ -177,7 +177,7 @@ function PaperPdfViewerInner({ pdfUrl, mapUrl, selectedNodeId }: { pdfUrl: strin
         const rendered = renderedPages.has(index);
         return (
           <div key={index + 1} ref={(element) => { pageRefs.current[index] = element; }} data-page-index={index} className={`relative bg-white shadow-sm ring-1 ${visiblePage === index + 1 ? "ring-[var(--color-accent)]" : "ring-black/5"}`}>
-            {!rendered ? <div className="flex w-full items-center justify-center bg-[var(--color-panel-muted)] text-[11px] text-[var(--color-text-tertiary)]" style={{ aspectRatio: "1 / 1.414" }} aria-hidden="true">第 {index + 1} 页加载中…</div> : null}
+            {!rendered ? <div className="flex w-full items-center justify-center bg-[var(--color-surface-solid)] text-[11px] text-[var(--color-text-secondary)]" style={{ aspectRatio: "1 / 1.414" }} aria-hidden="true">第 {index + 1} 页加载中…</div> : null}
             <canvas ref={(element) => { canvasRefs.current[index] = element; }} className={rendered ? "block" : "hidden"} aria-label={`PDF 第 ${index + 1} 页`} />
           </div>
         );

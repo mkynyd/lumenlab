@@ -29,7 +29,7 @@ export function AuthShell({ title, subtitle, children, footer }: AuthShellProps)
             <ThemeToggle />
           </header>
 
-          <main className="flex flex-1 items-start py-9 sm:items-center sm:py-12">
+          <main className="flex flex-1 items-start py-9 sm:items-center sm:py-12 [&_input]:placeholder:text-[var(--color-text-secondary)]">
             <div className="mx-auto w-full max-w-[27rem] motion-safe:animate-slide-up-fade">
               <div className="mb-8">
                 <h1 className="text-balance text-[2rem] font-semibold leading-tight tracking-[-0.025em] text-[var(--color-text-primary)] sm:text-[2.25rem]">

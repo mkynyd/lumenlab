@@ -202,7 +202,7 @@ export function Stepper({
                       isComplete && "bg-[var(--color-accent)] text-[var(--color-accent-contrast)]",
                       isCurrent &&
                         (variant === "dots"
-                          ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)]"
+                          ? "bg-[var(--color-accent-muted)] text-[var(--color-accent-hover)]"
                           : "bg-[var(--color-accent)] text-[var(--color-accent-contrast)] ring-2 ring-[var(--color-accent-muted)]"),
                       !isComplete &&
                         !isCurrent &&
@@ -289,7 +289,7 @@ export function Stepper({
             onClick={handleNext}
             disabled={busy || (steps[currentStep]?.isValid === false)}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-accent-contrast)] transition-[background-color,transform] duration-150 hover:bg-[var(--color-accent-hover)] active:translate-y-px disabled:opacity-50",
+              "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-accent-contrast)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-accent-hover)] enabled:active:translate-y-px disabled:cursor-not-allowed disabled:bg-[var(--color-panel-muted)] disabled:text-[var(--color-text-secondary)]",
               variant !== "default" ? "h-11 flex-1" : "h-8"
             )}
           >

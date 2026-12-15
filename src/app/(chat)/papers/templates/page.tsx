@@ -243,7 +243,7 @@ export default function PaperTemplatesPage() {
             type="button"
             aria-pressed={usableOnly}
             onClick={() => setUsableOnly((current) => !current)}
-            className={`inline-flex min-h-8 items-center rounded-full px-3 text-xs transition-colors ${usableOnly ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)]" : "bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"}`}
+            className={`inline-flex min-h-8 items-center rounded-full px-3 text-xs transition-colors ${usableOnly ? "bg-[var(--color-accent-muted)] text-[var(--color-accent-hover)]" : "bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"}`}
           >
             只看可排版模板
           </button>
@@ -283,7 +283,7 @@ export default function PaperTemplatesPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">{template.university}</h2>
                         <span className="rounded-full bg-[var(--color-surface-hover)] px-2 py-0.5 text-[11px] text-[var(--color-text-secondary)]">{template.format}</span>
-                        <span className="rounded-full bg-[var(--color-accent-muted)] px-2 py-0.5 text-[11px] text-[var(--color-accent)]">推荐 {template.recommendationLevel ?? "-"}</span>
+                        <span className="rounded-full bg-[var(--color-accent-muted)] px-2 py-0.5 text-[11px] text-[var(--color-accent-hover)]">推荐 {template.recommendationLevel ?? "-"}</span>
                       </div>
                       <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{template.degreeType ?? "未标明学位"} · {template.year ?? "年份未知"} · {template.sourceType ?? "来源类型未知"}</p>
                     </div>
@@ -334,7 +334,7 @@ export default function PaperTemplatesPage() {
                   学校模板需要通过「固定快照、隔离编译、真实样例排版」验证后才能开放提交，当前收录的模板都还在验证队列中。你可以先去聊天，让 AI 参考学校的格式要求帮你排版；也可以查看全部模板了解验证进度。
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  <Link href="/chat" className="inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-accent)] px-4 text-sm font-medium text-white transition-opacity hover:opacity-90"><ChatLines width={16} height={16} />去聊天让 AI 帮忙排版</Link>
+                  <Link href="/chat" className="inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-accent-contrast)] transition-colors hover:bg-[var(--color-accent-hover)] focus-visible:bg-[var(--color-accent-hover)]! focus-visible:outline-none!"><ChatLines width={16} height={16} />去聊天让 AI 帮忙排版</Link>
                   <button
                     type="button"
                     onClick={() => setUsableOnly(false)}

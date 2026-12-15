@@ -75,7 +75,7 @@ export function CapsuleTrigger({ label, onClick, className }: {
       )}
     >
       {label}
-      <span className="grid size-7 place-items-center rounded-full bg-[var(--color-accent)] text-white">
+      <span className="grid size-7 place-items-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)]">
         <PlusGlyph />
       </span>
     </motion.button>

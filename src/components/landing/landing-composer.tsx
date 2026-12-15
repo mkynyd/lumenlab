@@ -51,8 +51,8 @@ export function LandingComposer({ signedIn }: { signedIn: boolean }) {
         />
       </div>
       <div className={cn("flex min-h-11 items-center justify-center gap-2 px-3 md:justify-end md:px-4", toolsOpen && "max-md:invisible")}>
-        {!signedIn && draft.trim() && <span className="text-sm text-[var(--color-text-secondary)]">登录后发送</span>}
-        <FeatureModalTrigger feature="chat" label="聊天详情" signedIn={signedIn} className="h-9" />
+        {!signedIn && draft.trim() && <span className="text-sm text-[var(--color-text-primary)]">登录后发送</span>}
+        <FeatureModalTrigger feature="chat" label="聊天详情" signedIn={signedIn} className="h-9 text-[var(--color-text-primary)] hover:underline" />
       </div>
       {error && <p role="status" className="px-4 text-sm text-[var(--color-error)]">{error}</p>}
     </div>

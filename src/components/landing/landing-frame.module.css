@@ -5,6 +5,15 @@
   margin-inline: auto;
 }
 
+/* FAQ 与页脚共用同一层随主题变化的半透明底色。 */
+.glassPanel {
+  border-radius: 28px;
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-surface-solid) 65%, transparent);
+  -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+  backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+}
+
 @media (min-width: 40rem) {
   .frame { --page-gutter: 2rem; }
 }
