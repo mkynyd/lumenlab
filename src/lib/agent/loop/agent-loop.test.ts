@@ -803,3 +803,34 @@ it("keeps truncated semester text with an explicit notice, no review or retry", 
   expect(continueRound).not.toHaveBeenCalled();
   expect(reviewDraft).not.toHaveBeenCalled();
 });
+
+it.each([[true, true], [true, false], [false, true], [false, false]])("respects the table-only flag %s on stalled reads %s", async (reviewTableOnly, stalled) => {
+  const initialRound = providerRound({
+    rawContent: "",
+    toolCalls: [{ id: "read-1", name: "document.read", input: { file: "lecture.pdf" }, source: "native" }],
+  });
+  const continueRound = vi.fn().mockResolvedValue(providerRound({ rawContent: "done", toolCalls: [] }));
+  if (stalled) continueRound.mockResolvedValueOnce(providerRound({
+    rawContent: "",
+    toolCalls: [{ id: "read-2", name: "document.read", input: { file: "other.pdf" }, source: "native" }],
+  }));
+  const result = await runAgentLoop({
+    provider: { continueRound, toolProtocol: () => "native" } as unknown as ProviderAdapter,
+    initialRound, model: "deepseek-flash", thinkingEnabled: false, reasoningEffort: "low",
+    maxRounds: stalled ? 4 : 1, reviewTableOnly,
+    activeTools: [tool("document.read")], messages: initialRound.requestMessages,
+    context: { userId: "student", conversationId: "chat", sessionApprovals: new Map() },
+    signal: new AbortController().signal,
+    toolRunner: { run: vi.fn().mockResolvedValue(stalled ? { status: "failed", executionId: "1", code: "HANDLER_ERROR", error: "failed" } : { status: "succeeded", executionId: "1", summary: { text: "已取得内容" } }) },
+    emit: () => {}, audit: vi.fn(),
+  });
+  expect(result.status).toBe("completed");
+  expect(result.stopReason).toBe(stalled ? "no_progress" : "round_limit");
+  const text = continueRound.mock.calls.at(-1)![0].stopInstruction;
+  expect(text).toContain(stalled ? "未产生新信息" : "上限");
+  if (reviewTableOnly) {
+    expect(text).toContain("四列 Markdown 表格");
+    expect(text).toContain("未核实");
+    expect(text).not.toContain("当前已完成结果");
+  } else expect(text).toContain("当前已完成结果");
+});

@@ -219,3 +219,13 @@ it("separates a verifiable quote from a questionable premise without editing the
   expect(call.mock.calls[1][0].prompt).toContain("未来输入的反例");
   expect(result).toBe(table.replace("零状态就", "条件待核 · 零状态就").replace("§1.1 讲义.pdf", title));
 });
+
+it("does not request a prose tool summary for an explicitly table-only chapter sample", () => {
+  const refs = ["§1.1 开端.pdf", "§2.1 系统.pdf"].map((originalName, i) => ({ ...sources[0], id: String(i), originalName }));
+  const request = "期末复习核对表，每章一条，四列为考点、文件名、页码和原句。";
+  expect(createSemesterReview(scope, request + "只输出 Markdown 表格。", refs)?.reviewTableOnly).toBe(true);
+  expect(createSemesterReview(scope, "期末复习，每章一条原句，只输出表格", refs)?.reviewTableOnly).toBe(false);
+  for (const ending of ["", "只输出 Markdown 表格，另附解释", "不要只输出表格", "附上说明"]) {
+    expect(createSemesterReview(scope, request + ending, refs)?.reviewTableOnly).toBe(false);
+  }
+});

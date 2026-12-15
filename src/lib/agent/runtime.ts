@@ -1321,6 +1321,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             activeTools: roundTools,
             ...(directWord && { directWord }),
             ...(longReview && { longReview }),
+            ...(semesterReview?.reviewTableOnly && { reviewTableOnly: true }),
             messages: streamResult.requestMessages,
             context: {
               userId,

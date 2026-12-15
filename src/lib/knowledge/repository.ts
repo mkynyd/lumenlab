@@ -112,13 +112,28 @@ export async function findProjectFileByName(
   projectId: string,
   name: string
 ): Promise<{ id: string; originalName: string } | null> {
-  return prisma.fileAsset.findFirst({
-    where: {
-      userId,
-      projectId,
-      OR: [{ originalName: name }, { originalName: { contains: name } }, { id: name }],
-    },
-    select: { id: true, originalName: true },
-    orderBy: { createdAt: "desc" },
+  if (!userId || !projectId || !name.trim()) return null;
+  const scope = { userId, projectId, project: { userId } };
+  const select = { id: true, originalName: true };
+  const exact = await prisma.fileAsset.findMany({
+    where: { ...scope, OR: [{ id: name }, { originalName: name }] },
+    select,
+    take: 2,
   });
+  // Duplicate names (including a collision with another file's id) are ambiguous.
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+
+  // Compare only names in this user's project. Keep punctuation, case and word
+  // boundaries intact. Never take a partial candidate set as proof of uniqueness.
+  const key = (value: string) => value.normalize("NFC").replace(/\p{White_Space}+/gu, " ").replace(/^ | $/g, "");
+  const wanted = key(name);
+  if (!wanted) return null;
+  const files = await prisma.fileAsset.findMany({ where: scope, select });
+  let match = null;
+  for (const file of files) {
+    if (key(file.originalName) !== wanted) continue;
+    if (match) return null;
+    match = file;
+  }
+  return match;
 }

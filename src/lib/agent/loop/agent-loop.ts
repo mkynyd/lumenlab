@@ -24,6 +24,7 @@ import type { DeepSeekMessage } from "@/lib/deepseek";
 export interface AgentLoopInput {
   directWord?: boolean;
   longReview?: boolean;
+  reviewTableOnly?: boolean;
   provider: ProviderAdapter;
   initialRound: ProviderRound;
   model: string;
@@ -371,11 +372,13 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
     const rawContent = roundResult.getRawContent();
     const noProgress = !roundProducedNewContent && !previousRoundProducedNewContent;
     const atRoundLimit = round === maxRounds - 1;
-    const stopInstruction = noProgress
-      ? formatWrapUpInstruction("连续两轮工具调用未产生新信息")
-      : atRoundLimit
-        ? formatRoundLimitInstruction()
-        : undefined;
+    const stopInstruction = input.reviewTableOnly && (noProgress || atRoundLimit)
+      ? formatTableStop(noProgress)
+      : noProgress
+        ? formatWrapUpInstruction("连续两轮工具调用未产生新信息")
+        : atRoundLimit
+          ? formatRoundLimitInstruction()
+          : undefined;
 
     roundResult = await input.provider.continueRound({
       model: input.model,
@@ -632,6 +635,16 @@ function stableStringify(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+// A prose status report would invalidate a table-only response. Keep the
+// cause of missing evidence in the affected cell, never claim it was checked.
+function formatTableStop(noProgress: boolean) {
+  return [
+    noProgress ? "连续两轮工具调用未产生新信息。" : "已达到工具调用上限。",
+    "不要再调用新工具。基于已取得的带页码资料，只输出用户要求的四列 Markdown 表格，不加前言或尾注。",
+    "不能完成或未取得证据的条目，在对应行写未核实并简述阻断原因。不得虚构文件名、页码、原句或声称全部核对完成。",
+  ].join("\n");
 }
 
 function formatWrapUpInstruction(reason: string) {
