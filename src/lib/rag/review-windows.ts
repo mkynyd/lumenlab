@@ -100,7 +100,7 @@ export function contrastPages(lines: string[], targets: number[], pages: readonl
   let result = "";
   const used = new Set<ReviewPage>();
   for (const n of targets.slice(0, 12)) {
-    const line = statement(lines[n - 1], audit);
+    const line = reviewStatement(lines[n - 1], audit);
     const own = nearbyPages(lines, n, audit);
     let best: typeof candidates[number] | undefined;
     let rank = 0;
@@ -120,7 +120,7 @@ export function contrastPages(lines: string[], targets: number[], pages: readonl
   return result ? "其他页的对照线索，可能不适用。仅用来尝试反驳，不得作为引文表本行依据。\n" + result : "";
 }
 
-function statement(line: string, audit: Audit) {
+export function reviewStatement(line: string, audit: Audit) {
   if (!audit.checkedQuotes || !line.trimStart().startsWith("|")) return line;
   return line.trimStart().slice(1).split(/(?<!\\)\|/).slice(0, -4).join("|") || "";
 }
@@ -129,7 +129,7 @@ export function reviewWindows(lines: string[], audit: Audit, longReview: boolean
   const risks: Risk[] = [];
   let formulas = 0;
   lines.forEach((raw, i) => {
-    const line = statement(raw, audit);
+    const line = reviewStatement(raw, audit);
     if (line.length > 1100 || !line.trim() || heading.test(line)) return;
     const isFormula = formula.test(line);
     if (isFormula) formulas++;

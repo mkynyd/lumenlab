@@ -6,7 +6,7 @@ const EVIDENCE_LIMIT = 20_000;
 const compact = (s: string) => s.normalize("NFC").replace(/\s+/g, "");
 const clean = (s: string) => s.trim().replace(/^[*`《「“"]+|[*`》」”"]+$/gu, "").trim();
 const fileEnd = /\.(?:pptx?|pdf|docx?|xlsx?|md|txt|csv|rtf|odp|odt|key|pages|wps|epub)\b/giu;
-const pageLabel = /^(?:第\s*)?(\d+(?:\s*(?:[、,，至~～—–−-])\s*\d+)*)\s*页/u;
+const pageLabel = /^(?:第\s*)?(\d+(?:\s*(?:[、,，至到~～—–−－-])\s*\d+)*)\s*页/u;
 
 export function chapterOf(title: string): string | undefined {
   const s = title.normalize("NFKC").trim();
@@ -26,27 +26,48 @@ export function chapterOf(title: string): string | undefined {
 }
 
 type Reference = { name: string; label: string; quote?: string };
+const groupEnd = /^(?:$|[、，,；;。！!？?（(）)：:*`《】]|原句|原文)/u;
+const rangeLink = /^\s*[至到~～—–−－-]\s*(?=第|\d|页|《|[至到~～—–−－-]|[、，,；;。]|$)/u;
+
+// Read a single group, accepting both "第1–3页" and "第1页至第3页".
+// A dangling or chained range is not evidence for just its first page.
+function pageGroup(text: string) {
+  const first = pageLabel.exec(text);
+  if (!first) return;
+  const after = text.slice(first[0].length);
+  const link = rangeLink.exec(after);
+  if (!link) return { label: first[1], after };
+  const end = /^(?:第\s*)?(\d+)\s*页/u.exec(after.slice(link[0].length));
+  if (!end || !/^\d+$/.test(first[1])) return { label: "", after };
+  const rest = after.slice(link[0].length + end[0].length);
+  if (rangeLink.test(rest) || !groupEnd.test(rest.trimStart())) return { label: "", after };
+  return { label: first[1] + "–" + end[1], after: rest };
+}
+
 function referencePages(tail: string) {
   const suffix = tail.replace(/^[》*`】\s,，:：]+/u, "");
-  const label = pageLabel.exec(suffix);
-  const labels = label ? [label[1]] : [];
-  let after = suffix.slice(label?.[0].length ?? 0);
+  const first = pageGroup(suffix);
+  const labels = first ? [first.label] : [];
+  let after = first?.after ?? suffix;
   // Only consume adjacent page groups, never scan ahead through prose or a quote.
   // Keep one reference per file and the existing bounds on the combined list.
-  while (label && after) {
+  while (first?.label && after) {
     const note = /^\s*(?:（[^（）《》]*）|\([^()《》]*\))/u.exec(after);
     if (note && note[0].search(fileEnd) < 0) after = after.slice(note[0].length);
     const separator = /^\s*[、，,；;]\s*/u.exec(after);
     if (!separator) break;
-    const next = pageLabel.exec(after.slice(separator[0].length));
+    const next = pageGroup(after.slice(separator[0].length));
     if (!next) break;
-    const rest = after.slice(separator[0].length + next[0].length);
-    if (!/^(?:$|[、，,；;。！!？?（(：:*`]|原句|原文)/u.test(rest.trimStart())) break;
-    labels.push(next[1]);
-    after = rest;
+    if (!next.label) {
+      labels.length = 0;
+      break;
+    }
+    if (!groupEnd.test(next.after.trimStart())) break;
+    labels.push(next.label);
+    after = next.after;
   }
   const quote = /^[\s，,：:]*原(?:句|文)[：:]?\s*[“「"]([^”」"]+)[”」"]/u.exec(after)?.[1];
-  return { label: labels.join("、"), after, quote };
+  return { label: labels.join("、"), after, quote, marked: !!first || /^(?:第|至第|到第)/u.test(suffix) };
 }
 
 function references(line: string, quoteTable: boolean, explicit = false): Reference[] {
@@ -56,7 +77,9 @@ function references(line: string, quoteTable: boolean, explicit = false): Refere
     if (cells.length < 5) return [];
     const [name, page, quote] = cells.slice(-3).map(clean);
     if (/^:?-+:?$/.test(name) || /^(文件名|课件名)/.test(name)) return [];
-    return [{ name, label: page.replace(/^第\s*|\s*页$/gu, ""), quote }];
+    const group = page.length <= 180 ? pageGroup(page) : undefined;
+    const label = group ? (group.after ? "" : group.label) : page.replace(/^第\s*|\s*页$/gu, "");
+    return [{ name, label, quote }];
   }
   const source = /^(?:[-*>\s]*)(?:出处|来源|参考资料|引用)\s*[：:]\s*[*\s]*/u.exec(line);
   if (!source && !line.includes("《")) return [];
@@ -67,10 +90,10 @@ function references(line: string, quoteTable: boolean, explicit = false): Refere
     const end = hit.index + hit[0].length;
     const part = body.slice(start, end);
     const tail = body.slice(end, end + 180);
-    const { label, after, quote } = referencePages(tail);
+    const { label, after, quote, marked } = referencePages(tail);
     const quoted = part.lastIndexOf("《");
     const name = clean(quoted < 0 ? part : part.slice(quoted));
-    if (source || (quoted >= 0 && (label || explicit))) {
+    if (source || (quoted >= 0 && (marked || explicit))) {
       refs.push({ name, label, quote });
     }
     // Advance over the page list first, since it may itself contain separators.
@@ -120,10 +143,10 @@ function* citations(line: string, quoteTable: boolean): Generator<Citation | und
 }
 
 function numbers(label: string): number[] {
-  if (!label || label.length > 160 || !/^[\d\s、,，至~～—–−-]+$/u.test(label)) return [];
+  if (!label || label.length > 160 || !/^[\d\s、,，至到~～—–−－-]+$/u.test(label)) return [];
   const result = new Set<number>();
   for (const item of label.split(/[、,，]/u)) {
-    const pair = item.split(/[至~～—–−-]/u).map(Number);
+    const pair = item.split(/[至到~～—–−－-]/u).map(Number);
     const [from, to = from] = pair;
     if (pair.length > 2 || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
         from < 1 || from > to || to - from > 2000 || result.size + to - from > 2000) return [];

@@ -229,3 +229,53 @@ describe("same-section shorthand citations", () => {
     expect(tab.issues.join()).toContain("未匹配授权文件名");
   });
 });
+
+describe("ranges with a page suffix at each endpoint", () => {
+  const pages = [1, 2, 3, 4, 5].map(n => page("讲义.pdf", n));
+
+  it.each(["至", "到", "–", "-", "—", "−", "~", "～", "－"])("expands both endpoints linked with %s", link => {
+    const result = auditReview(`出处：《讲义.pdf》第 1 页 ${link} 第 5 页。`, pages);
+    expect(result.checkedReferences).toBe(1);
+    expect(result.citedPages.get(1)).toEqual(pages);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("checks interior and final pages even on a later annotated group", () => {
+    const audit = auditReview("出处：《讲义.pdf》第1页（前言）、第2页至第5页（例）；附录.pdf 第3页",
+      [pages[0], pages[1], pages[3], page("附录.pdf", 3)]);
+    expect(audit.checkedReferences).toBe(2);
+    expect(audit.issues).toEqual([expect.stringContaining("《讲义.pdf》第3、5页")]);
+    expect(audit.citedPages.get(1)?.map(p => p.page)).toEqual([1, 2, 4, 3]);
+  });
+
+  it("checks shorthand and quote locations across the whole range", () => {
+    const audit = auditReview("出自《讲义.pdf》第1页。\n出自同上第2页至第4页，原句：“完整示例在此”。",
+      [...pages.slice(0, 2), page("讲义.pdf", 3, "完整示例在此"), pages[3]]);
+    expect(audit.checkedQuotes).toBe(1);
+    expect(audit.issues).toEqual([]);
+    expect(audit.citedPages.get(2)?.map(p => p.page)).toEqual([2, 3, 4]);
+    expect(auditReview(table("这是当前页上可核对", "第1页到第3页"), pages).citedPages.get(3)).toEqual(pages.slice(0, 3));
+    expect(auditReview(table("这是当前页上可核对", "第1页到第3"), pages).issues.join()).toContain("未标有效页码");
+  });
+
+  it.each(["第4页至第2页", "第1页至", "第1页到第", "第1页至第3", "第页至第3页", "至第3页",
+    "第1页至第3页至第5页", "第1页至第9000页", "第1页、第2页至第页"])(
+    "flags a malformed range without claiming its first page: %s", range => {
+      const audit = auditReview(`参见《讲义.pdf》${range}。`, pages);
+      expect(audit.issues.join()).toContain("未标有效页码");
+      expect(audit.citedPages.has(1)).toBe(false);
+    },
+  );
+
+  it("never borrows an endpoint from the next file or a quoted passage", () => {
+    const audit = auditReview([
+      "出处：《讲义.pdf》第1页至《附表.pdf》第5页",
+      "出自《讲义.pdf》第1页。正文说第2页至第5页。",
+      "出处：讲义.pdf 第1页，原文：“从第2页到第5页”。",
+      "出自《讲义.pdf》第1页至今仍有争议。",
+    ].join("\n"), [page("讲义.pdf", 1, "从第2页到第5页"), page("附表.pdf", 5)]);
+    expect(audit.issues).toEqual([expect.stringContaining("未标有效页码")]);
+    expect(audit.citedPages.get(1)).toEqual([page("附表.pdf", 5)]);
+    for (const n of [2, 3, 4]) expect(audit.citedPages.get(n)?.map(p => p.page)).toEqual([1]);
+  });
+});

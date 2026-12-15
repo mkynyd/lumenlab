@@ -131,3 +131,27 @@ describe("table page correction", () => {
     ]) expect(normalizeTableFilenames(table, snapshot)).toBe(table);
   });
 });
+
+describe("short page ranges in an explicit source list", () => {
+  const book = "教材.pdf";
+  const start = "出处：《教材.pdf》";
+  const snapshot = [1, 2, 3, 4].map(page => ({ name: book, page, text: "原文" }));
+  it.each(["第1页、第2页、第3页", "第 1 页至第 3 页", "第1页–第3页"])("preserves all referenced pages for %s", label => {
+    const draft = start + label + "；《教材.pdf》第3页、第4页。";
+    const result = normalize(draft, snapshot);
+    expect(result).toBe(start + "第1–3页；《教材.pdf》第3–4页。");
+    expect(normalize(result, snapshot)).toBe(result);
+    expect(auditReview(result, snapshot).issues).toEqual([]);
+  });
+  it("never shortens quoted prose, a gap, unknown pages or an ambiguous source", () => {
+    for (const line of [
+      "正文《教材.pdf》第1页、第2页", start + "第1页、第3页", start + "第1页至第5页",
+      start + "第2页、第1页", start + "第1页、第2页，原句“第一章”", start + "第1页至第2页、第3页",
+      "出处：《未识别.pdf》第1页、第2页", start + "第1页、第2页（出处未核实）",
+    ]) expect(normalize(line, snapshot)).toBe(line);
+    const line = start + "第1页至第3页";
+    for (const pages of [snapshot.filter(p => p.page !== 2), snapshot.concat(snapshot[1])]) {
+      expect(normalize(line, pages)).toBe(line);
+    }
+  });
+});

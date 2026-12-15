@@ -3,6 +3,11 @@ import { conditionReviewHints, conditionReviewPriority } from "./review-conditio
 
 describe("condition review", () => {
   it.each([
+    [String.raw`$F(s)$ 的极点全在左半平面，$\lim_{t\to\infty}f(t)=\lim_{s\to0}sF(s)$`, "终值"],
+    ["有理函数 F(s) 的极点决定终值", "约分"],
+    [String.raw`$\dfrac{W(z)}{z}$ 展开：$C_1=3$，$C_2=4$`, "完整等式"],
+    ["微分方程的通解为齐次解加特解", "线性"],
+    ["位移性质中原序列不变", "双边"],
     ["收敛域由加权后趋于零确定", "趋零"],
     [String.raw`ROC: $\lim_{x\to\infty}g(x)=0$`, "趋零"],
     ["平方可积的函数均满足绝对可积", "可积性"],
@@ -83,6 +88,9 @@ describe("scope of definitions and conclusions", () => {
   });
 
   it.each([
+    ["有理单边变换终值判据检查约分后 sF(s) 的全部极点"],
+    ["线性常系数微分方程为齐次解加特解"],
+    ["双边移位只改变序列的位置"],
     ["系统初始静止时，传递函数等于输出与输入的变换之比"],
     ["在初始状态为零时 H(s)=R(s)/E(s)"],
     ["因果有理系统稳定的充要条件为全部极点在左半平面"],

@@ -8,7 +8,8 @@ import { chapterSample, fitReviewTable } from "./review-table";
 import { auditReview, type ReviewPage } from "./review-evidence";
 import { delimitReviewFractions, algebraReviewHints, contradictsAssignments } from "./review-algebra";
 import { normalizeReviewReferences, normalizeTableFilenames } from "./review-references";
-import { contrastPages, focusedPages, reviewWindows } from "./review-windows";
+import { conditionReviewHints } from "./review-conditions";
+import { contrastPages, focusedPages, reviewStatement, reviewWindows } from "./review-windows";
 
 type Scope = { userId: string; projectId: string; conversationId: string; agentExecutionId?: string };
 type Audit = ReturnType<typeof auditReview>;
@@ -52,10 +53,10 @@ function chapterChecklist(sources: readonly ReviewSource[]) {
     "区分充分、必要和等价。代入边界值复算，检查符号和单位，不能确定的标未核实。例题的方程、输入和解答必须来自同一题，不能套用相邻例题或辅助问题的结果。总结也要保留推导所需的条件。",
     "每个定理写明对象、假设和适用域，再给结论；从定义检查逆命题，尤其不要把局部现象、单个例子或教材中省略前提的说法当作一般定理。对有矛盾的材料明确区分课件原话与严谨结论。每条解法保留决定性的中间步骤，逐个等号复算，变换前后核对自变量、边界项、初值、阶数及反变换取值范围。典型例题须说明关键步骤的原因。",
     /变换|复变|级数|积分|收敛|傅里叶|傅氏|transform|series|calculus/i.test(titles)
-      ? "遇变换或级数，明确采用的收敛定义。分清逐点趋零、绝对可积、平方可积与广义函数，区分区间内部和边界。用收敛域检查取值路径与反演方向；留数计算逐一判断极点在路径内还是外。部分分式展开先写清待分解的量，通分还原再给结果，用无穷远极限与时域首项检查有无多乘或少除变量。推导与原页不符时指出有问题的具体子式，不能只改结果。" : "",
+      ? "遇变换或级数，明确采用的收敛定义。分清逐点趋零、绝对可积、平方可积与广义函数，区分区间内部和边界。用收敛域检查取值路径与反演方向；留数计算逐一判断极点在路径内还是外。终值定理要注明变换类型、函数类别和约分后实际检查的对象；部分分式展开先写清待分解的量，列出系数代入后的完整展开等式，通分还原再给结果，用无穷远极限与时域首项检查有无多乘或少除变量。推导与原页不符时指出有问题的具体子式，不能只改结果。" : "",
     /系统|电路|微分方程|差分方程|控制论|signals|systems|circuits/i.test(titles)
       ? "系统性质分别按定义判定，勿由初值、线性或时不变性推断其他性质。区分状态为零和无记忆。明确变换比值与极点判据依赖的初始状态、因果性及有理性。用超前输入测试因果性。用算子消去时检查零空间，跨阶推论必须重新证明。逐次求导时先说明分段正则性和各阶单侧极限，跳变量的奇异项单列，不要当作完整解；离散递推请列移位前后的下标与首项。框图实现说明中间量如何复用、存储单元如何计数。" : "",
-    "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。同一节的引用集中在节末，逐个写完整文件名和对应页码，避免“同上”或连写多个文件共用页码。不要把页内例题标题当成文件名。优先定位核心公式所在单页，必要时再列相关页。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
+    "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。同一节的引用集中在节末，优先只引直接支撑本节推导的关键页，连续多页写为第N–M页，逐个写完整文件名和对应页码，避免“同上”或连写多个文件共用页码。不要把页内例题标题当成文件名。优先定位核心公式所在单页，必要时再列相关页。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
   ].filter(Boolean).join("\n");
 }
 
@@ -210,6 +211,7 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
   const before = draft.split("\n");
   const after = proposed.text.split("\n");
   const pairs = proposed.lines.map(n => ({
+    scopeHints: conditionReviewHints(reviewStatement(before[n - 1], audit)),
     line: n, original: safeTextPrefix(before[n - 1], 1100), alternative: safeTextPrefix(after[n - 1], 1500),
     preceding: safeTextPrefix(before.slice(Math.max(n - 8, 0), n - 1).join("\n").slice(-900), 900),
     following: safeTextPrefix(before.slice(n, n + 3).join("\n"), 380),
@@ -248,6 +250,7 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
     audit.checkedQuotes
       ? "引文表的 caution 单独判断最终保留的考点是否缺必要条件或存在反例。即使原句确实写在课件上，只要照用会误导且未限定，caution 也必须为 true。若原文与候选相同，accept 一律为 false，仍要检查适用性。举出可验证的反例或明确缺失的条件，不因其他页有相似词就作判断。"
       : "非引文表的 caution 为 false。",
+    "scopeHints 是待核问题。结合原文上下文逐项核查，不能据此认定存在错误或缺少条件。",
     "表格引句严格以单页为准。如果本页结论过强，允许第一列将其明确归于本页并标注适用范围待核，不得把其他页的内容写作本页事实。对于非引文的数学推导，以可复算的定义和反例为准，不能因为错误说法来自讲义就拒绝纠错。逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。逐题核对题号、输入及方程，不能把辅助问题的解当作原问题的解。比较式的双方都要有同页依据。两个版本可能都错。每行给一个 checks 项，evidence 写出可核查的等式、反例或原页依据（不超过80字）。拒绝只有「代回正确」或「符合课件」等断言。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才令 accept 为 true。若只是缺少充分条件，不能断言该条件必要或条件不满足时对象必然不存在。若公式中的系数有变，逐个核算所有方程，不能只看最终结果。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
   ].join("\n");
 }
@@ -320,7 +323,7 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
               part.hints ? "逐项验证以下线索，行号指向草稿。提示可能有误，不直接当作结论。\n" + part.hints : "",
               "只返回最重要的 0–8 项确证错误的局部替换，合计不超过 1200 汉字。不要改标题、概述、讲义风格或已标注未核实的内容。每项 before 仅截取错误短语，不抄整行。",
               audit.checkedQuotes ? "逐行用该页原文反查第一列。对照提示中的定义、反例，若该页照录的结论本身会误导，则把第一列改成“本页称……（条件待核）”，只保留确切的课件观点，不替课件担保。即使附加的解释在数学上正确，只要该页没有依据，也要去掉这一分句。保留原文件、页码和引句，只缩小第一列的断言。" :
-                "优先核查带行号的风险线索，先独立算出等式两边，再检查约束。既要查错式，也要补足漏写的路径、方向和边界前提。只修正有问题的最短子式，优先保留正确的首尾结果。勿添加演算示范或自行构造新例题。若原文把两个条件混同，直接用定义替换，勿将推不出的反向关系写成必要条件或断言对象不存在。相邻等号左端必须是同一个量，逐次求导或积分检查各阶系数是否配平。用边界反例检查把必要条件误作充分条件的句子。课件省略必要前提时补全前提，给出正确判据。分别看定义域的内部和边界，区分点态极限、绝对收敛和条件收敛，不把可积与趋零互推。例题解法要能代回原题。不要删去必要步骤，也不要添加自评、核对标记或与错误无关的公式。",
+                "优先核查带行号的风险线索，先独立算出等式两边，再检查约束。既要查错式，也要补足漏写的路径、方向和边界前提。若题目要求写出展开但实际只给了系数或引用错式，在该行补出代入后的完整等式并通分验算。只修正有问题的最短子式，优先保留正确的首尾结果。勿添加演算示范或自行构造新例题。若原文把两个条件混同，直接用定义替换，勿将推不出的反向关系写成必要条件或断言对象不存在。相邻等号左端必须是同一个量，逐次求导或积分检查各阶系数是否配平。用边界反例检查把必要条件误作充分条件的句子。课件省略必要前提时补全前提，给出正确判据。分别看定义域的内部和边界，区分点态极限、绝对收敛和条件收敛，不把可积与趋零互推。例题解法要能代回原题。不要删去必要步骤，也不要添加自评、核对标记或与错误无关的公式。",
             ].join("\n"),
           }).catch(() => null);
           signal.throwIfAborted();

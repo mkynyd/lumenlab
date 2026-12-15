@@ -44,6 +44,25 @@ export function normalizeReviewReferences(draft: string, pages: readonly ReviewP
     byTitle.set(title, byTitle.has(title) || lineBreak < 0 ? null : p);
   }
 
+  // Only collapse an intact citation item. Every page in a printed range
+  // must exist uniquely in the snapshot. Never bridge gaps in a list.
+  function compact(part: string) {
+    if (part.length > 600) return part;
+    const item = /^(\s*《([^《》]{1,180})》)\s*(第\s*[1-9]\d{0,6}\s*页(?:\s*[、,，至到~～—–−-]\s*第\s*[1-9]\d{0,6}\s*页)+)(\s*[。.]?\s*)$/u.exec(part);
+    if (!item) return part;
+    const [, prefix, name, label, tail] = item;
+    const id = key(name), seen = physical.get(id);
+    if (!seen || names.get(id) !== name || repeated.has(id)) return part;
+    const list = label.match(/\d+/gu)!.map(Number);
+    const range = /[至到~～—–−-]/u.test(label);
+    if (range && list.length !== 2) return part;
+    const first = list[0], last = list.at(-1)!;
+    if (last <= first || last - first >= 100) return part;
+    if (!range && list.some((number, i) => number !== first + i)) return part;
+    for (let n = first; n <= last; n++) if (!seen.has(n)) return part;
+    return prefix + "第" + first + "–" + last + "页" + tail;
+  }
+
   let fence = "";
   return draft.split("\n").map(line => {
     const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
@@ -57,7 +76,7 @@ export function normalizeReviewReferences(draft: string, pages: readonly ReviewP
     }
     const prefix = source.exec(line)?.[0];
     if (!prefix) return line;
-    const parts = line.slice(prefix.length).split(/([；;])/u);
+    const parts = line.slice(prefix.length).split(/([；;])/u).map(compact);
     const ranges = containingRanges(parts);
     return prefix + parts.map(part => {
       const ref = citation.exec(part);
