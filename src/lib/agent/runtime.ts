@@ -727,6 +727,10 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     !/latex|排版模板|模拟卷|任务预算/i.test(message) &&
     activeTools.some(tool => tool.toolId === "artifact.publish");
   const directWord = Boolean(directReview && requestsDirectWord(message));
+  const longReview = Boolean(semesterReview?.longReview && !directReview);
+  if (longReview) {
+    systemPrompt += "\n\n【整学期长文】按已识别的章节总数均匀安排篇幅，先确保最后一章也有足够空间。除用户另有长度要求外，全篇约两万字以内，合并重复例题，保留定义、公式、关键前提和一个典型解法。按节要求出处时文件名与页码要配对，不连写多个文件共用一个页码。";
+  }
   const roundTools = directWord ? activeTools.filter(tool => tool.toolId === "artifact.publish") : activeTools;
   if (directWord) {
     systemPrompt += "\n\n【复习文档】当前已提供本轮全部文件的可读页文。只调用一次 artifact.publish，format 为 docx，content 为完整 Markdown。按实际章节逐节写核心定义、公式、条件、例题步骤和易错点，控制在约 2 万字内。合并重复内容，出处简短，保留公式结构。不要在聊天中重复正文。";
@@ -1189,7 +1193,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
       userId,
       estimatedMicros: estimateRequestMicros({
         model,
-        ...(directWord && { maxOutputTokens: responsesOutputBudget({ model, thinkingEnabled, reasoningEffort, directWord }) }),
+        ...((directWord || longReview) && { maxOutputTokens: responsesOutputBudget({ model, thinkingEnabled, reasoningEffort, directWord, longReview }) }),
         inputText: routedMessages.map((message) => String(message.content ?? "")).join("\n"),
       }),
     });
@@ -1222,6 +1226,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         reasoningEffort,
         activeTools: roundTools,
         ...(directWord && { directWord }),
+        ...(longReview && { longReview }),
         attachments: effectiveAttachments,
         signal: input.signal,
       });
@@ -1315,6 +1320,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             reasoningEffort,
             activeTools: roundTools,
             ...(directWord && { directWord }),
+            ...(longReview && { longReview }),
             messages: streamResult.requestMessages,
             context: {
               userId,

@@ -225,8 +225,12 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
   if (!sources.length || !/复习|考点|期末|备考|知识点|study guide|exam review/i.test(request) ||
       /原样|一字不改|保持原文|原文不变|逐字(?:导出|保存|复制|转换|转存)|(?:不要|不作|无需|禁止|不得|不做)(?:任何)?(?:改写|修改|审校|复核|润色)/u.test(request)) return;
   const sample = chapterSample(request, sources.map(s => s.originalName));
+  const longReview = !sample && sources.length >= 12 &&
+    /全(?:部|学期|套|册|书|课程)|整(?:学期|个学期|门课)|每(?:一)?[章节]|各[章节]|逐[章节]|所有(?:资料|课件)|all (?:chapters|lectures|files)|entire (?:course|semester)/iu.test(request) &&
+    !/简答|一句话|简短回答|精简版|速览|仅列标题|只列标题|只输出(?:一张)?(?:表格|表)|short answer/iu.test(request);
   let reviewed = false;
   return {
+    longReview,
     checklist: sample
       ? [
           "【按章抽查】按章号分组，章下的各小节合并取样。小数点前是章号，后面是节号。不要按文件或小节分别计数。",

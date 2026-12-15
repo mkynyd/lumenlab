@@ -25,10 +25,10 @@ export class ResponsesTerminalError extends Error {
  * budget bounded by the catalog while leaving room for thinking before text.
  * DeepSeek's thinking defaults are 64K (high) / 128K (max).
  */
-export function responsesOutputBudget(params: Pick<AdapterStreamParams, "model" | "thinkingEnabled" | "reasoningEffort" | "directWord">) {
+export function responsesOutputBudget(params: Pick<AdapterStreamParams, "model" | "thinkingEnabled" | "reasoningEffort" | "directWord" | "longReview">) {
   const entry = getModelCatalogEntry(params.model);
   const limit = entry?.maxOutputTokens ?? 8192;
-  if (params.directWord) return Math.min(limit, 131_072);
+  if (params.directWord || params.longReview) return Math.min(limit, 131_072);
   const budget = params.thinkingEnabled
     ? (params.reasoningEffort === "max" ? 131_072 : 65_536)
     : (entry?.defaultOutputTokens ?? 32_768);

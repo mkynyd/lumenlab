@@ -34,7 +34,7 @@ function execute(events: ResponsesStreamEvent[], summary = receipt) {
   }));
   return { result, requests, run, onRoundUsage, onModelEvent };
 }
-it("uses the 128K allowance only for direct Word and keeps the catalog and context bounds", () => {
+it("bounds the 128K allowance for direct Word and multi-chapter reviews", () => {
   expect(requestsDirectWord("请生成一份可以下载的期末复习手册 DOCX")).toBe(true);
   for (const s of ["生成复习笔记，不要 Word", "生成三份 docx", "生成笔记只在聊天里回答，无需 Word", "解释 Word 怎么用", "期末复习不要生成 Word", "同时生成 Word 和 PDF", "输出 keyword 解释"]) {
     expect(requestsDirectWord(s)).toBe(false);
@@ -43,6 +43,7 @@ it("uses the 128K allowance only for direct Word and keeps the catalog and conte
   for (const model of ["deepseek-flash","qwen3.8-flash","qwen4-max"]) {
     const max = responsesOutputBudget({ ...config, model });
     expect(max).toBe(Math.min(131072, getModelCatalogEntry(model)!.maxOutputTokens));
+    expect(responsesOutputBudget({ ...config, model, directWord: false, longReview: true })).toBe(max);
     expect(max).toBeLessThan(OUTPUT_RESERVE);
   }
 });

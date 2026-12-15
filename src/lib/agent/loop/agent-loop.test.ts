@@ -783,3 +783,23 @@ it("publishes and persists the same revised text without leaking the unreviewed 
   expect(await readText(result.finalRound.events)).toBe("核对后的正文");
   expect(result.finalRound.getRawContent()).toBe("核对后的正文");
 });
+
+it("keeps truncated semester text with an explicit notice, no review or retry", async () => {
+  const initialRound = { ...providerRound({ rawContent: "第七章", toolCalls: [] }), getTruncationReason: () => "max_output_tokens" };
+  const onModelEvent = vi.fn(), reviewDraft = vi.fn(), continueRound = vi.fn();
+  const result = await runAgentLoop({
+    provider: { continueRound } as unknown as ProviderAdapter, initialRound, model: "m",
+    thinkingEnabled: true, reasoningEffort: "high", longReview: true,
+    activeTools: [], messages: initialRound.requestMessages,
+    context: { userId: "u", conversationId: "c", sessionApprovals: new Map(), reviewDraft },
+    signal: new AbortController().signal, toolRunner: { run: vi.fn() }, emit: () => {},
+    audit: async () => {}, onModelEvent,
+  });
+  const saved = result.finalRound.getRawContent();
+  expect(saved).toContain("已截断");
+  expect(saved).toContain("第七章");
+  expect(await readText(result.finalRound.events)).toBe(saved);
+  expect(onModelEvent).toHaveBeenCalledWith({ type: "text_delta", text: saved });
+  expect(continueRound).not.toHaveBeenCalled();
+  expect(reviewDraft).not.toHaveBeenCalled();
+});

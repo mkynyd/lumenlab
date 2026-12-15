@@ -114,3 +114,15 @@ describe("semester review", () => {
     expect(result.text).toBe(text.replace("不能成立", "平均功率为零"));
   });
 });
+
+it("reserves long output only for broad, multi-file review requests", () => {
+  const files = Array.from({ length: 60 }, (_, i) => ({
+    ...sources[0], id: String(i), originalName: "§" + (1 + Math.floor(i / 10)) + "." + (i % 10 + 1) + " 讲义.pdf",
+  }));
+  const guide = "基于项目全部课件整理期末复习资料，按实际章节梳理各节，每节用简短出处注明文件名和页码";
+  expect(createSemesterReview(scope, guide, files)?.longReview).toBe(true);
+  expect(createSemesterReview(scope, guide, sources)?.longReview).toBe(false);
+  expect(createSemesterReview(scope, "复习第1节", files)?.longReview).toBe(false);
+  expect(createSemesterReview(scope, "全部课件复习表格，每章三条，列原句", files)?.longReview).toBe(false);
+  expect(createSemesterReview(scope, "简短回答全部课件的复习重点", files)?.longReview).toBe(false);
+});

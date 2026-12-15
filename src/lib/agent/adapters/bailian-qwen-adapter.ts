@@ -62,7 +62,7 @@ export class BailianQwenAdapter implements ProviderAdapter {
       apiKey: this.apiKey,
       baseUrl: this.baseUrl,
       signal: params.signal,
-      ...(params.directWord && { timeoutMs: 600_000, networkRetryAttempts: 0 as const }),
+      ...((params.directWord || params.longReview) && { timeoutMs: 600_000, networkRetryAttempts: 0 as const }),
       body: buildQwenResponsesBody({
         ...params,
         model: binding?.providerModelId ?? current,

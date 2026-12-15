@@ -23,6 +23,7 @@ import type { DeepSeekMessage } from "@/lib/deepseek";
 
 export interface AgentLoopInput {
   directWord?: boolean;
+  longReview?: boolean;
   provider: ProviderAdapter;
   initialRound: ProviderRound;
   model: string;
@@ -116,8 +117,16 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     reader.releaseLock();
   }
   const draft = sanitizeModelText(text);
-  const answer = review && !input.directWord && result.status === "completed" && !round.getTruncationReason?.()
-    ? await review(draft, input.signal) : draft;
+  let answer = draft;
+  if (review && !input.directWord && result.status === "completed") {
+    if (!round.getTruncationReason?.()) {
+      answer = await review(draft, input.signal);
+    } else if (input.longReview) {
+      // Keep the available text. Do not silently retry a billed long answer
+      // or mark a partial response as reviewed.
+      answer = ["本次输出已截断，复习资料未生成完整。", draft].filter(Boolean).join("\n\n");
+    }
+  }
   if (answer && !input.signal.aborted) {
     const delta = { type: "text_delta", text: answer } as const;
     const usage = events.findIndex(event => event.type === "usage");
@@ -374,6 +383,7 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
       thinkingEnabled: input.thinkingEnabled,
       reasoningEffort: input.reasoningEffort,
       activeTools: input.activeTools,
+      ...(input.longReview && { longReview: true }),
       attachments: [],
       toolCalls: executable,
       toolResults,

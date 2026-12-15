@@ -40,6 +40,8 @@ export interface AdapterStreamResult {
 export interface AdapterStreamParams {
   /** One complete DOCX tool payload, never inherited by ordinary chat. */
   directWord?: boolean;
+  /** A multi-chapter text response, independent of the artifact protocol. */
+  longReview?: boolean;
   model: string;
   messages: DeepSeekMessage[];
   thinkingEnabled: boolean;
