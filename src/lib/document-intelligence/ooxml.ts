@@ -4,6 +4,7 @@
  * deck into one Markdown blob.
  */
 import JSZip from "jszip";
+import { readOmml } from "./omml";
 import type {
   DocumentBlock,
   FormulaBlock,
@@ -36,7 +37,7 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
-function textsOf(xml: string, tag: "a:t" | "w:t" | "m:t"): string[] {
+function textsOf(xml: string, tag: "a:t" | "w:t"): string[] {
   const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?(?<!/)>([\\s\\S]*?)</${tag}>`, "g");
   return [...xml.matchAll(pattern)].map((match) => decodeXmlEntities(match[1]));
 }
@@ -124,13 +125,15 @@ export async function parsePptxToBlocks(buffer: Buffer): Promise<OfficeParseResu
       warnings.push({ code: "ole_object_unparsed", message: `${progId} 未解出内容，已标记为对象`, pageNumber });
     }
 
-    for (const match of xml.matchAll(/<a14:m[\s>][\s\S]*?<\/a14:m>/g)) {
-      const mathXml = /<m:oMath[\s>][\s\S]*?<\/m:oMath>/.exec(match[0])?.[0];
-      if (!mathXml) continue;
+    for (const [mathXml] of xml.matchAll(/<m:oMath\b[^>]*?(?:\/>|>[\s\S]*?<\/m:oMath>)/g)) {
+      const { content, issues } = readOmml(mathXml);
+      if (issues.length) {
+        warnings.push({ code: "omml_partial", message: `公式需核对：${issues.join("、")}`, pageNumber });
+      }
       const block: FormulaBlock = {
         type: "formula",
         id: nextId("f"),
-        content: textsOf(mathXml, "m:t").join(""),
+        content,
         mathml: mathXml,
         pageNumber,
         source: "omml",

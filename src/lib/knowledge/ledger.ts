@@ -3,6 +3,7 @@
  * the material genuinely lacks the topic, retrieval missed an existing object,
  * or the topic is covered at a measurable depth.
  */
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import type { CoverageLevel } from "./document-access";
@@ -89,4 +90,39 @@ export async function listEvidenceForTask(userId: string, taskId: string) {
     where: { userId, taskId },
     orderBy: { createdAt: "asc" },
   });
+}
+
+/** A project search can match many documents. Never attach another file's
+ * evidence to the first file, even when that file has no matches. */
+export async function recordProjectSearch(
+  scope: { userId: string; projectId: string; taskId: string; query: string },
+  files: Array<{
+    fileAssetId: string;
+    parseRunId: string;
+    empty: boolean;
+    hits: Array<Pick<EvidenceInput, "pageNumber" | "objectId" | "excerpt" | "locator">>;
+  }>,
+) {
+  const evidence: Prisma.EvidenceRecordCreateManyInput[] = [];
+  const coverage = files.map(({ fileAssetId, parseRunId, empty, hits }) => {
+    const origin = { ...scope, fileAssetId, parseRunId };
+    const evidenceIds = hits.map((hit) => {
+      const id = randomUUID();
+      evidence.push({
+        ...origin, id, pageNumber: hit.pageNumber, objectId: hit.objectId,
+        locator: (hit.locator ?? {}) as Prisma.InputJsonValue, excerpt: hit.excerpt.slice(0, 2000),
+      });
+      return id;
+    });
+    const level = hits.length === 0 ? "none" : hits.length < 3 ? "mentioned" : "described";
+    return {
+      ...origin, level, evidenceIds,
+      verdict: verdictFor({ level, retrievalMatched: hits.length > 0, materialAbsent: empty }),
+      metadata: { dimension: "retrieval", hits: hits.length },
+    };
+  });
+  await prisma.$transaction([
+    ...(evidence.length ? [prisma.evidenceRecord.createMany({ data: evidence })] : []),
+    prisma.knowledgeCoverage.createMany({ data: coverage }),
+  ]);
 }

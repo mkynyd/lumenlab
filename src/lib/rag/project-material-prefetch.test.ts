@@ -4,6 +4,7 @@ import { prefetchProjectMaterialForQuickTask } from "./project-material-prefetch
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
     fileAsset: {
       findMany: vi.fn(),
     },
@@ -119,13 +120,109 @@ describe("prefetchProjectMaterialForQuickTask", () => {
     expect(result.context).not.toContain("已经过期的增强正文");
   });
 
-  function mockFiles(files: { id: string; textContent: string; status?: string }[]) {
+  function mockFiles(files: {
+    id: string; textContent: string | null; status?: string;
+    processingMetadata?: { parseRunId: string; pageCount?: number };
+    enhancementStatus?: string; enhancedContent?: string;
+  }[]) {
     vi.mocked(prisma.fileAsset.findMany).mockResolvedValueOnce(
       files.map((file) => ({ status: "parsed", originalName: file.id, ...file })) as unknown as
         Awaited<ReturnType<typeof prisma.fileAsset.findMany>>
     );
   }
   const input = { userId: "u", projectId: "p", selectedFileIds: [], prompt: "提取考点" };
+
+  it("returns short files' unused budget to long page-numbered courseware", async () => {
+    mockFiles([
+      { id: "short", textContent: "短说明" },
+      { id: "deck", textContent: "旧的平面文本", processingMetadata: { parseRunId: "r", pageCount: 3 } },
+    ]);
+    const pages = ["序章", "重点".repeat(1800), "本章结束"];
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce(pages.map((text, index) => ({
+      fileId: "deck", runId: "r", pageNumber: index + 1, total: 3, text,
+    })));
+    const result = await prefetchProjectMaterialForQuickTask({
+      ...input, maxChars: 4100, prompt: "按章节总结并标注页码",
+    });
+    expect(result).toMatchObject({
+      status: "ok", excerptFileCount: 0, usedFileIds: ["short", "deck"],
+      sources: [{ coverage: "full_text" }, { coverage: "full_text", snippet: expect.stringContaining("【第1页】序章") }],
+    });
+    if (result.status !== "ok") return;
+    expect(result.context.length).toBeLessThanOrEqual(4100);
+    expect(result.context).toContain("【第2页】" + pages[1] + "\n【第3页】本章结束");
+    expect(result.context).not.toContain("旧的平面文本");
+    expect(result.context).toContain("可简注文件名和页码");
+  });
+
+  it("keeps page gaps, empty pages and unknown page counts out of full coverage", async () => {
+    mockFiles([
+      { id: "gap", textContent: null, processingMetadata: { parseRunId: "r", pageCount: 3 } },
+      { id: "empty", textContent: "仅有平面正文", processingMetadata: { parseRunId: "e", pageCount: 1 } },
+      { id: "unknown", textContent: null, processingMetadata: { parseRunId: "u" } },
+    ]);
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([
+      { fileId: "gap", runId: "r", pageNumber: 1, total: 2, text: "第一节" },
+      { fileId: "gap", runId: "r", pageNumber: 3, total: 2, text: "第三节" },
+      { fileId: "unknown", runId: "u", pageNumber: 1, total: 1, text: "有正文" },
+    ]);
+    const result = await prefetchProjectMaterialForQuickTask(input);
+    expect(result).toMatchObject({
+      status: "ok", excerptFileCount: 3, unreadFileCount: 0,
+      sources: [
+        { coverage: "partial", snippet: "【第1页】第一节\n【第3页】第三节" },
+        { coverage: "partial", snippet: "仅有平面正文" },
+        { coverage: "excerpt", snippet: "【第1页】有正文" },
+      ],
+    });
+  });
+
+  it("keeps enhanced and old text unnumbered and separates supplements from clipped pages", async () => {
+    mockFiles([
+      { id: "old", textContent: "【第99页】旧文" },
+      { id: "new", textContent: "旧文", enhancementStatus: "enhanced", enhancedContent: "增强正文",
+        processingMetadata: { parseRunId: "new", pageCount: 1 } },
+      { id: "deck", textContent: "超长正文".repeat(800), processingMetadata: { parseRunId: "r", pageCount: 1 } },
+    ]);
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([
+      { fileId: "new", runId: "new", pageNumber: 1, total: 1, text: "不应混入" },
+      { fileId: "deck", runId: "r", pageNumber: 1, total: 1, text: "课件节选", clipped: true },
+    ]);
+    const result = await prefetchProjectMaterialForQuickTask(input);
+    expect(result).toMatchObject({
+      status: "ok", sources: [
+        { coverage: "full_text" }, { coverage: "full_text", snippet: "增强正文" }, { coverage: "excerpt" },
+      ],
+    });
+    if (result.status !== "ok") return;
+    expect(result.context).not.toMatch(/【第99页】|不应混入/);
+    expect(result.context).toContain("【第1页】课件节选\n【补充正文，无页码】超长正文");
+    expect(result.context).toContain("正文不列来源");
+  });
+
+  it("preserves physical page markers across 191 files and 761 pages under the hard cap", async () => {
+    const files = Array.from({ length: 191 }, (_, i) => ({
+      id: `lecture-${i}`, textContent: null,
+      processingMetadata: { parseRunId: `run-${i}`, pageCount: i ? 4 : 1 },
+    }));
+    mockFiles(files);
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce(files.flatMap(({ id, processingMetadata }) =>
+      Array.from({ length: processingMetadata.pageCount }, (_, i) => ({
+        fileId: id, runId: processingMetadata.parseRunId, pageNumber: i + 1,
+        text: "信号".repeat(600) + `末尾-${id}-${i + 1}`, total: processingMetadata.pageCount,
+      }))
+    ));
+    const result = await prefetchProjectMaterialForQuickTask({
+      ...input, maxChars: 1_000_000, prompt: "请给出关键考点及具体页码",
+    });
+    expect(result).toMatchObject({ status: "ok", unreadFileCount: 0, excerptFileCount: 191 });
+    if (result.status !== "ok") return;
+    expect(result.context.length).toBeLessThanOrEqual(180_000);
+    expect(result.context.length).toBeGreaterThan(179_000);
+    expect(result.context.match(/^【第[1-4]页】/gm)).toHaveLength(761);
+    expect(result.context).toContain("末尾-lecture-190-4");
+    expect(result.sources.every(({ snippet }) => result.context.includes(snippet))).toBe(true);
+  });
 
   it("shares the full framing budget across 191 files", async () => {
     mockFiles(Array.from({ length: 191 }, (_, i) => ({

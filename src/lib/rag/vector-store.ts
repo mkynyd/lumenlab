@@ -26,6 +26,7 @@ import {
 } from "@/lib/cache/rag-file-select-cache";
 import { buildChunksFromBlocks } from "@/lib/document-pipeline/chunk-builder";
 import { getEffectiveFileContent } from "@/lib/files/content-fingerprint";
+import { loadPageExcerpts, samplePageExcerpts } from "./page-excerpts";
 import { safeTextPrefix } from "@/lib/text-boundary";
 import type { DocumentBlock } from "@/lib/document-pipeline/types";
 
@@ -309,7 +310,7 @@ function shouldUseHybridSearch(query: string, candidateFileCount: number) {
   return hasAnyPattern(query, CROSS_DOCUMENT_PATTERNS);
 }
 
-function isCorpusWideTask(query: string) {
+export function isCorpusWideTask(query: string) {
   return hasAnyPattern(query, CORPUS_WIDE_PATTERNS);
 }
 
@@ -516,7 +517,12 @@ function sampleFileContent(compact: string, budget: number): string {
 }
 
 /** 先装入相关段，再从剩余空间均分正文。来源只绑定实际交付的正文。 */
-function packContext(sections: ContextSection[], sampleFiles: ContextFile[], maxChars: number) {
+function packContext(
+  sections: ContextSection[],
+  sampleFiles: ContextFile[],
+  maxChars: number,
+  pages: Awaited<ReturnType<typeof loadPageExcerpts>>,
+) {
   const sources = new Map<string, RetrievedProjectContext["sources"][number]>();
   let context = "";
   let truncated = false;
@@ -536,11 +542,13 @@ function packContext(sections: ContextSection[], sampleFiles: ContextFile[], max
 
   // 文件名与 ID 固定顺序，预算不足时等距选择，避免只留下最早上传的内容。
   const samples = sampleFiles
-    .filter(file => !sources.has(file.id))
-    .sort((a, b) => a.originalName.localeCompare(b.originalName) || a.id.localeCompare(b.id))
+    .filter(file => !sources.has(file.id) || pages.has(file.id))
+    .sort((a, b) => a.originalName.localeCompare(b.originalName, "zh", { numeric: true }) || a.id.localeCompare(b.id))
     .map(file => ({
       file,
-      heading: `## 来源：${file.originalName}\n\n> 仅供概览（节选采样）。${parserNotice(file)}\n\n`,
+      heading: pages.has(file.id)
+        ? `## 来源：${file.originalName}（按原页摘取）\n`
+        : `## 来源：${file.originalName}\n\n> 仅供概览（节选采样）。${parserNotice(file)}\n\n`,
     }));
   const remaining = maxChars - context.length + (context ? 0 : SECTION_SEPARATOR.length);
   const minBody = 32;
@@ -549,19 +557,40 @@ function packContext(sections: ContextSection[], sampleFiles: ContextFile[], max
   const largest = costs.reduce((max, cost) => Math.max(max, cost), 1);
   const count = total <= remaining
     ? samples.length
-    : Math.min(samples.length, Math.max(1, Math.floor(remaining / largest)));
+    : Math.min(samples.length, Math.max(0, Math.floor(remaining / largest)));
   if (count < samples.length) truncated = true;
   const selected = Array.from({ length: count }, (_, i) =>
     samples[Math.floor((i + 0.5) * samples.length / count)]
   );
   let budget = selected.reduce((sum, s) => sum - s.heading.length - SECTION_SEPARATOR.length, remaining);
-  for (const [i, { file, heading }] of selected.entries()) {
-    const share = Math.min(CORPUS_MAX_SNIPPET_CHARS, Math.floor(budget / (count - i)));
-    const content = getEffectiveFileContent(file).replace(/\s+/g, " ").trim();
-    const body = sampleFileContent(content, share);
-    if (body.length < content.length) truncated = true;
+  // Redistribute short examples' unused shares before sampling long lectures.
+  // Render in natural filename order even when the input rows arrive reversed.
+  const cards = selected.map(({ file, heading }) => {
+    const original = pages.get(file.id);
+    const content = original ? "" : getEffectiveFileContent(file).replace(/\s+/g, " ").trim();
+    const size = original
+      ? original.reduce((n, page) => n + page.text.length + 8 + String(page.pageNumber).length, 0)
+      : Math.min(CORPUS_MAX_SNIPPET_CHARS, content.length);
+    return { file, heading, original, content, size, body: "" };
+  });
+  const shortest = [...cards].sort((a, b) => a.size - b.size);
+  for (const [i, card] of shortest.entries()) {
+    const share = Math.max(0, Math.floor(budget / (count - i)));
+    if (card.original) {
+      const excerpt = samplePageExcerpts(card.original, share);
+      card.body = excerpt.body;
+      const meta = card.file.processingMetadata;
+      const pageCount = meta && typeof meta === "object" && "pageCount" in meta ? meta.pageCount : undefined;
+      if (excerpt.truncated || card.file.status !== "parsed" || card.original.length !== pageCount ||
+          card.original.some((page, index) => page.pageNumber !== index + 1)) truncated = true;
+    } else {
+      card.body = sampleFileContent(card.content, Math.min(CORPUS_MAX_SNIPPET_CHARS, share));
+      if (card.body.length < card.content.length) truncated = true;
+    }
+    budget -= card.body.length;
+  }
+  for (const { file, heading, body } of cards) {
     append({ fileAssetId: file.id, title: file.originalName, heading, body });
-    budget -= body.length;
   }
   return { context, truncated, sources: [...sources.values()], usedFileIds: [...sources.keys()] };
 }
@@ -1103,7 +1132,7 @@ export async function retrieveProjectContext(
     sections.push({
       fileAssetId: chunk.fileAssetId,
       title,
-      heading: `## 来源：${title}（chunk ${chunk.chunkIndex + 1}）\n\n> 以下资料来自用户选中文件或项目资料检索。\n\n`,
+      heading: `## 来源：${title}（检索片段，无页码）\n\n> 以下资料来自用户选中文件或项目资料检索。\n\n`,
       body: chunk.content,
     });
   }
@@ -1138,11 +1167,17 @@ export async function retrieveProjectContext(
     fullDocumentChars = selectedFullDocumentChars;
   }
 
-  const packed = packContext(
-    sections,
-    corpusWideTask ? parsedCandidateFiles : [],
-    params.maxChars
-  );
+  const filesToSample = corpusWideTask ? parsedCandidateFiles : [];
+  const pages = await loadPageExcerpts({
+    userId: params.userId, projectId: params.projectId, files: filesToSample,
+  });
+  const packed = packContext(sections, filesToSample, params.maxChars, pages);
+  if (pages.size) {
+    degradationNotice = [
+      degradationNotice,
+      "仅行首【第N页】对应上方最近的来源文件，至下一个标记为止。仅在要求引用时给简短出处，引用须与该页文字相符。逐字复制来源文件名（保留编号、前导零和扩展名），禁止拿页内标题或例题名当文件名，不推断编号范围。逐条引用时，一条只写该页能直接支持的结论，勿将推论混入原句。无页码的片段不可推断页码。图片、嵌入公式可能缺失或丢失上下标，无法核实请标明。复习时按实际章节逐节核对定义、适用条件和例题方法。先核查关键公式、适用前提、边界和反例，区分错误示范、纠正和结论，勿将例题特例当作一般规律；双栏或图表提取顺序不足以证明对应关系。仅写实际存在的章节，不为缺章添加占位。",
+    ].filter(Boolean).join(" ");
+  }
   return {
     ...packed,
     notice: packed.context ? degradationNotice : "未找到可用于回答的项目资料。",

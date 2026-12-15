@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   chunkFindMany: vi.fn(),
   chunkCount: vi.fn(),
   queryRawUnsafe: vi.fn(),
+  pageRows: vi.fn(),
   projectIndexFindUnique: vi.fn(),
   getProviderApiKey: vi.fn(),
   matchProjectIndex: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("@/lib/db", () => ({
     },
     projectIndex: { findUnique: mocks.projectIndexFindUnique },
     $queryRawUnsafe: mocks.queryRawUnsafe,
+    $queryRaw: mocks.pageRows,
   },
 }));
 
@@ -395,6 +397,29 @@ describe("retrieveProjectContext", () => {
     chunkIndex: 5,
     fileAsset: { originalName: files[190].originalName },
   };
+
+  it("preserves true page numbers even for a ranked hit and reallocates short examples' shares", async () => {
+    const versions = files.map((file, i) => ({
+      ...file, processingMetadata: { parseRunId: "r-" + i, pageCount: i === 190 ? 10 : 1 },
+    }));
+    mocks.fileFindMany.mockResolvedValueOnce(versions);
+    mocks.chunkFindMany.mockResolvedValue([hit]);
+    mocks.pageRows.mockResolvedValueOnce(versions.flatMap((file, i) =>
+      Array.from({ length: file.processingMetadata.pageCount }, (_, j) => ({
+        fileId: file.id, runId: file.processingMetadata.parseRunId, pageNumber: j + 1,
+        text: i === 190 ? "卷积".repeat(200) + "末尾" + j : "短例" + i,
+        total: file.processingMetadata.pageCount,
+      }))
+    ));
+    const result = await retrieveProjectContext(semester);
+    expect(mocks.pageRows).toHaveBeenCalledOnce();
+    expect(result.context).toContain(hit.content);
+    expect(result.context).toContain("【第10页】" + "卷积".repeat(200) + "末尾9");
+    expect(result.context).not.toContain("chunk 6");
+    expect(result.sources).toHaveLength(191);
+    expect(result.context.length).toBeLessThanOrEqual(semester.maxChars);
+    expect(result.notice).toContain("不可推断页码");
+  });
 
   it("keeps the ranked hit and samples all remaining files independently of creation order", async () => {
     mocks.fileFindMany.mockResolvedValueOnce(files).mockResolvedValueOnce([...files].reverse());

@@ -75,6 +75,7 @@ vi.mock("@/lib/data/provider-access", () => ({
 }));
 
 vi.mock("@/lib/rag/vector-store", () => ({
+  isCorpusWideTask: () => false,
   retrieveProjectContext: mocks.retrieveProjectContext,
   shouldUseProjectContext: mocks.shouldUseProjectContext,
 }));

@@ -36,6 +36,7 @@ import {
 import { assembleSystemPrompt } from "@/lib/classification";
 import { ensureDiscovery } from "@/lib/skills/registry";
 import {
+  isCorpusWideTask,
   retrieveProjectContext,
   shouldUseProjectContext,
 } from "@/lib/rag/vector-store";
@@ -505,7 +506,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         projectId: project.id,
         selectedFileIds: uniqueFileIds,
         query: effectivePrompt,
-        maxChars: 60000,
+        maxChars: isCorpusWideTask(effectivePrompt) ? 180_000 : 60_000,
         forceProjectContext: isQuickTask,
         loadQueryEmbedding: async () => {
           try {

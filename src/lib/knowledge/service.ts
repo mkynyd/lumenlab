@@ -14,7 +14,7 @@ import {
   type KnowledgeIndex,
 } from "./document-access";
 import { findProjectFileByName, loadKnowledgeIndex, loadProjectKnowledge } from "./repository";
-import { recordCoverage, recordEvidence, verdictFor } from "./ledger";
+import { recordCoverage, recordEvidence, recordProjectSearch, verdictFor } from "./ledger";
 
 export const KNOWLEDGE_OPERATIONS = [
   "document.toc",
@@ -123,50 +123,11 @@ export async function runKnowledgeOperation(input: {
       parseRunId: file.index.parseRunId,
       ...search(file.index, request.query ?? "", request.limit ?? 5),
     }));
-    const evidenceIds: string[] = [];
     if (request.taskId) {
-      for (const result of perFile) {
-        for (const hit of (result as { hits?: Array<{ objectId: string; pageNumber: number | null; excerpt: string; locator: Record<string, unknown> }> }).hits ?? []) {
-          const row = await recordEvidence({
-            userId,
-            projectId: request.projectId,
-            taskId: request.taskId,
-            fileAssetId: result.fileAssetId,
-            parseRunId: result.parseRunId,
-            pageNumber: hit.pageNumber,
-            objectId: hit.objectId,
-            query: request.query ?? "",
-            excerpt: hit.excerpt,
-            locator: hit.locator,
-          });
-          evidenceIds.push(row.id);
-        }
-      }
-      const combined = perFile.reduce(
-        (sum, file) => {
-          const hits = (file as { hits?: unknown[] }).hits ?? [];
-          sum.charCount += hits.length > 0 ? hits.length * 120 : 0;
-          sum.hits += hits.length;
-          return sum;
-        },
-        { charCount: 0, hits: 0 }
+      await recordProjectSearch(
+        { userId, projectId: request.projectId, taskId: request.taskId, query: request.query ?? "" },
+        perFile.map((result, i) => ({ ...result, empty: files[i].index.objects.length === 0 })),
       );
-      await recordCoverage({
-        userId,
-        projectId: request.projectId,
-        taskId: request.taskId,
-        fileAssetId: perFile[0].fileAssetId,
-        parseRunId: perFile[0].parseRunId,
-        query: request.query ?? "",
-        level: combined.hits === 0 ? "none" : combined.hits < 3 ? "mentioned" : "described",
-        verdict: verdictFor({
-          level: combined.hits === 0 ? "none" : "mentioned",
-          retrievalMatched: combined.hits > 0,
-          materialAbsent: files.every((file) => file.index.objects.length === 0),
-        }),
-        evidenceIds,
-        metadata: { files: perFile.length, hits: combined.hits },
-      });
     }
     if (request.rerank) {
       const { rerankDocumentHits } = await import("./rerank");
