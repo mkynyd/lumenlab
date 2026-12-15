@@ -76,10 +76,60 @@ export function focusedPages(lines: string[], targets: number[], audit: Audit, l
   return out;
 }
 
+// A page can quote an overgeneralization word for word. Surface examples
+// with an explicit contrasting property as leads, never as proof for a quote.
+export function contrastPages(lines: string[], targets: number[], pages: readonly ReviewPage[], audit: Audit) {
+  if (!targets.length) return "";
+  const candidates: { p: ReviewPage; term: string; context: string; weight: number }[] = [];
+  const seen = new Set<string>(), duplicate = new Set<string>();
+  const key = (p: ReviewPage) => JSON.stringify([p.name, p.page]);
+  for (const p of pages) {
+    const id = key(p);
+    if (seen.has(id)) duplicate.add(id);
+    seen.add(id);
+    const text = p.text.slice(0, 1800);
+    const matches = text.matchAll(/(?:非|不具备|不具有|不满足|不成立|不能|不)([\p{Script=Han}]{2,5})/gu);
+    for (const m of Array.from(matches).slice(0, 6)) {
+      const term = m[1].slice(0, 2);
+      if (/^(?:一样|一定|同的|是指|是说|可以|仅仅|需要|存在|可能|进行|相同)$/.test(term)) continue;
+      const start = Math.max(0, m.index - 140);
+      const context = safeTextPrefix(text.slice(start), 420);
+      candidates.push({ p, term, context, weight: /反例|示例|例题?|example/i.test(p.name + context) ? 2 : 1 });
+    }
+  }
+  let result = "";
+  const used = new Set<ReviewPage>();
+  for (const n of targets.slice(0, 12)) {
+    const line = statement(lines[n - 1], audit);
+    const own = nearbyPages(lines, n, audit);
+    let best: typeof candidates[number] | undefined;
+    let rank = 0;
+    for (const candidate of candidates) {
+      const { term, p, context, weight } = candidate;
+      if (!line.includes(term) || used.has(p) || own.includes(p) || duplicate.has(key(p))) continue;
+      const score = weight + (/[=⇒∑∫]/.test(context) ? 1 : 0);
+      if (score > rank) { rank = score; best = candidate; }
+    }
+    if (!best || rank < 2) continue;
+    const label = safeTextPrefix(best.p.name.replace(/[\r\n]/g, " "), 120);
+    const item = "行" + n + " 相关页《" + label + "》第" + best.p.page + "页\n" + best.context + "\n";
+    if (result.length + item.length > 2400) break;
+    result += item;
+    used.add(best.p);
+  }
+  return result ? "其他页的对照线索，可能不适用。仅用来尝试反驳，不得作为引文表本行依据。\n" + result : "";
+}
+
+function statement(line: string, audit: Audit) {
+  if (!audit.checkedQuotes || !line.trimStart().startsWith("|")) return line;
+  return line.trimStart().slice(1).split(/(?<!\\)\|/).slice(0, -4).join("|") || "";
+}
+
 export function reviewWindows(lines: string[], audit: Audit, longReview: boolean) {
   const risks: Risk[] = [];
   let formulas = 0;
-  if (!audit.checkedQuotes) lines.forEach((line, i) => {
+  lines.forEach((raw, i) => {
+    const line = statement(raw, audit);
     if (line.length > 1100 || !line.trim() || heading.test(line)) return;
     const isFormula = formula.test(line);
     if (isFormula) formulas++;
@@ -88,7 +138,7 @@ export function reviewWindows(lines: string[], audit: Audit, longReview: boolean
     if (score) risks.push({ n: i + 1, score, hints: [...algebra, ...conditionReviewHints(line)] });
   });
   const size = lines.reduce((sum, line) => sum + line.length, 0);
-  const split = longReview && (formulas >= 12 || risks.length >= 12);
+  const split = longReview && !audit.checkedQuotes && (formulas >= 12 || risks.length >= 12);
   const count = split && size >= 12000 ? (size >= 28000 ? 3 : 2) : 1;
   const cuts = boundaries(lines, count);
   return cuts.slice(1).map((end, i) => {
@@ -96,7 +146,7 @@ export function reviewWindows(lines: string[], audit: Audit, longReview: boolean
     const ranked = risks.filter(r => r.n > start && r.n <= end).sort((a,b) => b.score - a.score).slice(0, 22);
     const focus = ranked.map(r => r.n);
     const hints = ranked.map(r => "行" + r.n + " " + safeTextPrefix(r.hints.join(" "), 180)).join("\n");
-    const excerpts = focusedPages(lines, focus, audit, 8200);
+    const excerpts = audit.checkedQuotes ? "" : focusedPages(lines, focus, audit, 8200);
     return { start, end, focus, hints, excerpts };
   });
 }

@@ -7,8 +7,8 @@ import { loadPageExcerpts, type ReviewSource } from "./page-excerpts";
 import { chapterSample, fitReviewTable } from "./review-table";
 import { auditReview, type ReviewPage } from "./review-evidence";
 import { algebraReviewHints, contradictsAssignments } from "./review-algebra";
-import { normalizeReviewReferences } from "./review-references";
-import { focusedPages, reviewWindows } from "./review-windows";
+import { normalizeReviewReferences, normalizeTableFilenames } from "./review-references";
+import { contrastPages, focusedPages, reviewWindows } from "./review-windows";
 
 type Scope = { userId: string; projectId: string; conversationId: string; agentExecutionId?: string };
 type Audit = ReturnType<typeof auditReview>;
@@ -52,9 +52,9 @@ function chapterChecklist(sources: readonly ReviewSource[]) {
     "区分充分、必要和等价。代入边界值复算，检查符号和单位，不能确定的标未核实。例题的方程、输入和解答必须来自同一题，不能套用相邻例题或辅助问题的结果。总结也要保留推导所需的条件。",
     "每个定理写明对象、假设和适用域，再给结论；从定义检查逆命题，尤其不要把局部现象、单个例子或教材中省略前提的说法当作一般定理。对有矛盾的材料明确区分课件原话与严谨结论。每条解法保留决定性的中间步骤，逐个等号复算，变换前后核对自变量、边界项、初值、阶数及反变换取值范围。典型例题须说明关键步骤的原因。",
     /变换|复变|级数|积分|收敛|傅里叶|傅氏|transform|series|calculus/i.test(titles)
-      ? "遇变换或级数，明确采用的收敛定义。分清逐点趋零、绝对可积、平方可积与广义函数，区分区间内部和边界。用收敛域检查取值路径与反演方向；留数计算逐一判断极点在路径内还是外。部分分式展开先写清待分解的量，通分还原再给结果。" : "",
+      ? "遇变换或级数，明确采用的收敛定义。分清逐点趋零、绝对可积、平方可积与广义函数，区分区间内部和边界。用收敛域检查取值路径与反演方向；留数计算逐一判断极点在路径内还是外。部分分式展开先写清待分解的量，通分还原再给结果。推导与原页不符时指出有问题的具体子式，不能只改结果。" : "",
     /系统|电路|微分方程|差分方程|控制论|signals|systems|circuits/i.test(titles)
-      ? "系统性质分别按定义判定，勿由初值、线性或时不变性推断其他性质。用超前输入测试因果性。逐次求导核对跳变产生的奇异项阶数；离散递推请列移位前后的下标与首项。框图实现说明中间量如何复用、存储单元如何计数。" : "",
+      ? "系统性质分别按定义判定，勿由初值、线性或时不变性推断其他性质。区分状态为零和无记忆。明确变换比值与极点判据依赖的初始状态、因果性及有理性。用超前输入测试因果性。逐次求导时先说明分段正则性和各阶单侧极限，跳变量的奇异项单列，不要当作完整解；离散递推请列移位前后的下标与首项。框图实现说明中间量如何复用、存储单元如何计数。" : "",
     "来源默认由界面折叠展示，不额外列出。用户明确要求出处时，每节只留能直接支持它的简短出处，格式为《原文件名》第N页；用户指定的表格优先。每份文件分别标页，不能连写文件名共用页码。不要把页内例题标题当成文件名。优先定位核心公式所在单页，必要时再列相关页。逐字引文必须同页连续，表中结论限该页直接表达的含义。",
   ].filter(Boolean).join("\n");
 }
@@ -187,9 +187,9 @@ const checkFormat = {
           checks: {
             type: "array", maxItems: MAX_EDITS,
             items: {
-              type: "object", additionalProperties: false, required: ["line", "evidence", "accept"],
+              type: "object", additionalProperties: false, required: ["line", "evidence", "accept", "caution"],
               properties: {
-                line: { type: "integer" }, evidence: { type: "string", maxLength: 140 }, accept: { type: "boolean" },
+                line: { type: "integer" }, evidence: { type: "string", maxLength: 140 }, accept: { type: "boolean" }, caution: { type: "boolean" },
               },
             },
           },
@@ -242,9 +242,13 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
     specific += item;
   }
   const nearby = focusedPages(before, proposed.lines, audit, 14000 - specific.length);
+  const contrast = contrastPages(before, proposed.lines, pages, audit);
   return [
-    "授权资料原页片段", specific, nearby, safeTextPrefix(audit.evidence, 20000 - specific.length - nearby.length), "相互独立的候选修订", JSON.stringify(pairs),
-    "表格引句严格以单页为准。对于非引文的数学推导，以可复算的定义和反例为准，不能因为错误说法来自讲义就拒绝纠错。逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。逐题核对题号、输入及方程，不能把辅助问题的解当作原问题的解。比较式的双方都要有同页依据。两个版本可能都错。每行给一个 checks 项，evidence 写出可核查的等式、反例或原页依据（不超过80字）。拒绝只有「代回正确」或「符合课件」等断言。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才令 accept 为 true。若只是缺少充分条件，不能断言该条件必要或条件不满足时对象必然不存在。若公式中的系数有变，逐个核算所有方程，不能只看最终结果。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
+    "授权资料原页片段", specific, nearby, contrast, safeTextPrefix(audit.evidence, 20000 - specific.length - nearby.length - contrast.length), "相互独立的候选修订", JSON.stringify(pairs),
+    audit.checkedQuotes
+      ? "引文表的 caution 单独判断最终保留的考点是否缺必要条件或存在反例。即使原句确实写在课件上，只要照用会误导且未限定，caution 也必须为 true。若原文与候选相同，accept 一律为 false，仍要检查适用性。举出可验证的反例或明确缺失的条件，不因其他页有相似词就作判断。"
+      : "非引文表的 caution 为 false。",
+    "表格引句严格以单页为准。如果本页结论过强，允许第一列将其明确归于本页并标注适用范围待核，不得把其他页的内容写作本页事实。对于非引文的数学推导，以可复算的定义和反例为准，不能因为错误说法来自讲义就拒绝纠错。逐项独立验证。优先尝试推翻候选，代回原式，核对相邻定义、初值、符号和边界条件。逐题核对题号、输入及方程，不能把辅助问题的解当作原问题的解。比较式的双方都要有同页依据。两个版本可能都错。每行给一个 checks 项，evidence 写出可核查的等式、反例或原页依据（不超过80字）。拒绝只有「代回正确」或「符合课件」等断言。仅当原说明确实错误或缺少必要条件，且替换后整行在文中完全成立，才令 accept 为 true。若只是缺少充分条件，不能断言该条件必要或条件不满足时对象必然不存在。若公式中的系数有变，逐个核算所有方程，不能只看最终结果。保留原有必要限定。缺证据、存在歧义、新增假设、改坏公式或单纯润色时拒绝。不必凑数。",
   ].join("\n");
 }
 
@@ -262,6 +266,7 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
       ? [
           "【按章抽查】按章号分组，章下的各小节合并取样。小数点前是章号，后面是节号。不要按文件或小节分别计数。",
           "实际章号为 " + sample.chapters.join("、") + "，共 " + sample.chapters.length + " 章。每章只取 " + sample.amount + " 条，表头外共 " + (sample.amount * sample.chapters.length) + " 条，输出前核对行数。",
+          "选点前先按定义找反例。若命题依赖原页没给出的假设，或被其他课件中的例题推翻，优先换选本章同位置独立成立的定义或步骤。不要将省略前提的讲义简写当成定理。系统性质应分别判定；比值、极点、存在性和边界等结论尤其要查前提。",
           "每条只解释一个原句明确表达的关系，不补充原句之外的用途、原因、比较、推论或例外。若原文省略条件，归为本页说法或另选明确考点。每个分句须有该页直接依据，文件名逐字保留，页码只填单个整数，原句逐字连续。表头、分隔行、内容列数一致。",
         ].join("\n")
       : chapterChecklist(sources),
@@ -274,7 +279,9 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
         const pages = await rereadReviewPages(scope, sources);
         signal.throwIfAborted();
         if (!pages.length) return draft;
-        draft = sample ? fitReviewTable(draft, pages, sample) : normalizeReviewReferences(draft, pages);
+        draft = sample
+          ? normalizeTableFilenames(fitReviewTable(draft, pages, sample), pages)
+          : normalizeReviewReferences(draft, pages);
         if (draft.length > MAX_CHARS) return original;
         const audit = auditReview(draft, pages);
         const check = AbortSignal.any([signal, AbortSignal.timeout(95_000)]);
@@ -293,18 +300,19 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
             const n = /^第(\d+)行/u.exec(issue);
             return n ? view.shown.has(Number(n[1])) : !split;
           });
-          const evidence = part.excerpts + safeTextPrefix(audit.evidence, (split ? 12000 : 20000) - part.excerpts.length);
+          const contrast = contrastPages(lines, part.focus, pages, audit);
+          const evidence = part.excerpts + safeTextPrefix(audit.evidence, (split ? 12000 : 20000) - part.excerpts.length - contrast.length);
           const result = await callTaskModel({
             ctx: scope, role: "verifier", reviewFormat, maxOutputTokens: split ? 3600 : 4800, system,
             step: { binding, signal: check, budgetMicros: budget, node: { nodeKey: "semester-review" + suffix } },
             prompt: [
               "任务范围", safeTextPrefix(request, 2000), "自动定位的疑点（仅线索）", safeTextPrefix(issues.slice(0, 12).join("\n"), 1500),
-              "重新读取的原页节选（未展示的页不代表不存在）", evidence,
+              "重新读取的原页节选（未展示的页不代表不存在）", evidence, contrast,
               split ? "以下仅为长稿的一个片段，不要判断缺章或补写其他章节。" : "待复核草稿",
               view.text, "草稿结束。",
               part.hints ? "逐项验证以下线索，行号指向草稿。提示可能有误，不直接当作结论。\n" + part.hints : "",
               "只返回最重要的 0–8 项确证错误的局部替换，合计不超过 1200 汉字。不要改标题、概述、讲义风格或已标注未核实的内容。每项 before 仅截取错误短语，不抄整行。",
-              audit.checkedQuotes ? "逐行用该页原文反查第一列。即使附加的解释在数学上正确，只要该页没有依据，也要去掉这一分句。保留原文件、页码和引句，只缩小第一列的断言。" :
+              audit.checkedQuotes ? "逐行用该页原文反查第一列。对照提示中的定义、反例，若该页照录的结论本身会误导，则把第一列改成“本页称……（条件待核）”，只保留确切的课件观点，不替课件担保。即使附加的解释在数学上正确，只要该页没有依据，也要去掉这一分句。保留原文件、页码和引句，只缩小第一列的断言。" :
                 "优先核查带行号的风险线索，先独立算出等式两边，再检查约束。只修正有问题的最短子式，优先保留正确的首尾结果。勿添加演算示范或自行构造新例题。若原文把两个条件混同，直接用定义替换，勿将推不出的反向关系写成必要条件或断言对象不存在。相邻等号左端必须是同一个量，逐次求导或积分检查各阶系数是否配平。用边界反例检查把必要条件误作充分条件的句子。课件省略必要前提时补全前提，给出正确判据。分别看定义域的内部和边界，区分点态极限、绝对收敛和条件收敛，不把可积与趋零互推。例题解法要能代回原题。不要删去必要步骤，也不要添加自评、核对标记或与错误无关的公式。",
             ].join("\n"),
           }).catch(() => null);
@@ -312,21 +320,27 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
           if (!result?.text) return;
           const proposal = correctReview(draft, result.text, pages, audit, view.shown);
           const accepted = new Set<number>();
-          if (proposal.edits) {
+          const cautions = new Set<number>();
+          const cited = sample && audit.checkedQuotes
+            ? part.focus.filter(n => audit.citedPages.has(n) && view.shown.has(n)) : [];
+          const targets = [...new Set([...proposal.lines, ...cited])].slice(0, MAX_EDITS);
+          if (targets.length) {
             try {
               const verdict = await callTaskModel({
                 ctx: scope, role: "verifier", reviewFormat: checkFormat, maxOutputTokens: 2200,
-                system: verificationRules, prompt: checkPrompt(draft, proposal, audit, pages),
+                system: verificationRules, prompt: checkPrompt(draft, { ...proposal, lines: targets }, audit, pages),
                 step: {
                   binding, signal: check, budgetMicros: Math.max(0, budget - result.costMicros),
                   node: { nodeKey: "semester-check" + suffix },
                 },
               });
               const checks = JSON.parse(verdict.text).checks;
-              if (Array.isArray(checks) && checks.length <= MAX_EDITS) for (const n of proposal.lines) {
+              if (Array.isArray(checks) && checks.length <= MAX_EDITS) for (const n of targets) {
                 const rows = checks.filter(row => row?.line === n);
-                if (rows.length === 1 && rows[0].accept === true && typeof rows[0].evidence === "string" &&
-                    rows[0].evidence.trim().length >= 6 && rows[0].evidence.length <= 140) accepted.add(n);
+                if (rows.length !== 1 || typeof rows[0].evidence !== "string" ||
+                    rows[0].evidence.trim().length < 6 || rows[0].evidence.length > 140) continue;
+                if (rows[0].accept === true && proposal.lines.includes(n)) accepted.add(n);
+                if (rows[0].caution === true && cited.includes(n)) cautions.add(n);
               }
             } catch {
               signal.throwIfAborted();
@@ -335,7 +349,7 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
           // Only include lines from this window which actually reached its own
           // independent verdict. Never trust an ID alone from another window.
           const checked = correctReview(draft, result.text, pages, audit, accepted);
-          return { proposed: proposal.edits, checked };
+          return { proposed: proposal.edits, checked, cautions };
         }));
         signal.throwIfAborted();
         let edits = 0, proposed = 0;
@@ -344,7 +358,14 @@ export function createSemesterReview(scope: Scope, request: string, sources: rea
           proposed += result.proposed;
           const changed = result.checked.text.split("\n");
           for (const n of result.checked.lines) lines[n - 1] = changed[n - 1];
-          edits += result.checked.edits;
+          for (const n of result.cautions) {
+            const line = lines[n - 1];
+            if (!/^\s*\|/.test(line) || /待核|未核实/.test(line)) continue;
+            // Attribute, never rewrite, the claim. File, page, quote and table
+            // structure stay untouched. No counterexample is cited as this page.
+            lines[n - 1] = line.replace(/^(\s*\|\s*)/, "$1条件待核 · ");
+          }
+          edits += result.checked.edits + result.cautions.size;
         }
         const combined = lines.join("\n");
         const fixed = edits && combined.length <= MAX_CHARS

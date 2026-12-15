@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeReviewReferences as normalize } from "./review-references";
+import { normalizeReviewReferences as normalize, normalizeTableFilenames } from "./review-references";
 import { auditReview } from "./review-evidence";
 
 const name = "§2.3 起始点的跳变.pptx";
@@ -64,5 +64,48 @@ describe("normalizeReviewReferences", () => {
       "出处：《例2-3-2.pptx》" + pseudo, prefix + pseudo.replace("1页", "4页"),
     ].join("\r\n");
     expect(normalize(draft, pages)).toBe(draft);
+  });
+});
+
+describe("normalizeTableFilenames", () => {
+  const quote = "在零状态条件下,LTI系统具有因果特性";
+  const page = { name: "§1.7\u00a0线性时不变系统.pptx", page: 9, text: "四.因果特性\n\n" + quote + "." };
+  const typed = page.name.replace("\u00a0", " ");
+  const table = (file: string, q = quote) => [
+    "| 考点 | 文件名 | 页码 | 原句 |", "| :--- | --- | ---: | --- |",
+    `| 保留 ${typed} 和 $\\|x\\|$ |  ${file}   | 9 | ${q} |`, "",
+  ].join("\r\n");
+
+  it("restores the NBSP in the archived probe3 row without changing any other bytes", () => {
+    const result = normalizeTableFilenames(table(typed), [page]);
+    expect(result).toBe(table(page.name));
+    expect(normalizeTableFilenames(result, [page])).toBe(result);
+  });
+
+  it("restores NFC differences but never folds case or normalizes quote contents", () => {
+    const file = { ...page, name: "Cafe\u0301 02.pdf" };
+    expect(normalizeTableFilenames(table("Café02.pdf"), [file])).toBe(table(file.name));
+    for (const draft of [table("café02.pdf"), table("Café02.pdf", quote.replace(",", "，")), table("Café02.pdf", "短句")]) {
+      expect(normalizeTableFilenames(draft, [file])).toBe(draft);
+    }
+  });
+
+  it("skips cross-paragraph, wrong-page, duplicate and colliding matches", () => {
+    for (const snapshot of [
+      [{ ...page, text: quote.replace(",", ",\n\n") }], [{ ...page, page: 8 }],
+      [page, { ...page, text: "另一份" }], [page, { ...page, name: typed, page: 1 }],
+    ]) expect(normalizeTableFilenames(table(typed), snapshot)).toBe(table(typed));
+  });
+
+  it("rejects unsafe filenames and malformed or embedded Markdown tables", () => {
+    for (const bad of ["a_b", "x|y", "a\nb", "[链接](url)", "<a>", "a\u202eb", "../目录", "a`b", "a*b"]) {
+      const draft = table(bad + "x.pdf");
+      expect(normalizeTableFilenames(draft, [{ ...page, name: bad + " x.pdf" }])).toBe(draft);
+    }
+    const draft = table(typed);
+    for (const text of [draft.replace("原句", "注释"), draft.replace("---:", "--- | ---"),
+      draft + "说明", "```\n" + draft + "```", draft + "| 补充 |", draft.replace("9 |", "9—10 |")]) {
+      expect(normalizeTableFilenames(text, [page])).toBe(text);
+    }
   });
 });

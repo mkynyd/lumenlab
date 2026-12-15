@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { auditReview } from "./review-evidence";
-import { focusedPages, reviewWindows } from "./review-windows";
+import { contrastPages, focusedPages, reviewWindows } from "./review-windows";
 
 const pages = [
   { name: "参考.pdf", page: 1, text: "三角形的外接圆" },
@@ -37,4 +37,21 @@ describe("review evidence windows", () => {
     expect(reviewWindows(lines, { ...audit, checkedQuotes: 6 }, true)).toHaveLength(1);
     expect(reviewWindows(Array(100).fill("说明".repeat(300)), audit, true)).toHaveLength(1);
   });
+});
+
+it("only uses distinct unambiguous contrast pages and never treats them as new citations", () => {
+  const refs = [
+    { name: "讲义.pdf", page: 1, text: "有界必然收敛。非收敛的反例" },
+    { name: "练习.pdf", page: 3, text: "不收敛的反例 x=(-1)^n" },
+    { name: "补充.pdf", page: 2, text: "不收敛的反例甲" },
+    { name: "补充.pdf", page: 2, text: "不收敛的反例乙" },
+    { name: "无关.pdf", page: 1, text: "非线性的反例" },
+  ];
+  const lines = ["有界必然收敛", "出处：《讲义.pdf》第1页"];
+  const audit = auditReview(lines.join("\n"), refs);
+  const out = contrastPages(lines, [1], refs, audit);
+  expect(out).toContain("练习.pdf");
+  expect(out).not.toMatch(/讲义|无关|补充/);
+  expect(audit.checkedReferences).toBe(1);
+  expect(audit.citedPages.get(2)).toEqual([refs[0]]);
 });

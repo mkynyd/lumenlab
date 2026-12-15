@@ -77,3 +77,56 @@ export function normalizeReviewReferences(draft: string, pages: readonly ReviewP
     }).join("");
   }).join("\n");
 }
+
+const tableNameKey = (name: string) => name.normalize("NFC").replace(/\s+/gu, "");
+const plainTableName = (name: string) =>
+  name.length <= 180 && name === name.trim() &&
+  /^[\p{L}\p{M}\p{N}§ .()（）、，,\-—–\u00a0\u3000]+\.(?:pptx?|pdf|docx?)$/iu.test(name) &&
+  !name.includes("..") && !/\.(?:pptx?|pdf|docx?)\b/iu.test(name.slice(0, name.lastIndexOf(".")));
+
+/** Restore the exact uploaded spelling only in a stand-alone, four-column quotation table.
+ * Whitespace and NFC folding are for filename lookup only, never for the quotation.
+ */
+export function normalizeTableFilenames(draft: string, pages: readonly ReviewPage[]): string {
+  if (!pages.length) return draft;
+  const lines = draft.split("\n");
+  const rows: { index: number; cells: string[] }[] = [];
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim() && !rows.length) continue;
+    if (!line.trim() && !lines.slice(index).some(rest => rest.trim())) break;
+    const cells = line.split(/(?<!\\)\|/u);
+    if (cells.length !== 6 || !/^ {0,3}$/u.test(cells[0]) || cells[5].trim()) return draft;
+    rows.push({ index, cells });
+  }
+  if (rows.length < 3 || rows[0].cells.slice(1, 5).map(c => c.trim()).join("|") !== "考点|文件名|页码|原句" ||
+      !rows[1].cells.slice(1, 5).every(c => /^:?-{3,}:?$/u.test(c.trim()))) return draft;
+
+  const files = new Map<string, { name: string; texts: Map<number, string> } | null>();
+  for (const { name, page, text } of pages) {
+    const id = tableNameKey(name);
+    const file = files.get(id);
+    // A different spelling colliding after normalization, or a repeated physical
+    // page, makes the entire filename ambiguous even when one quote would match.
+    if (file === null || (file && (file.name !== name || file.texts.has(page)))) {
+      files.set(id, null);
+      continue;
+    }
+    const texts = file?.texts ?? new Map<number, string>();
+    texts.set(page, text);
+    files.set(id, { name, texts });
+  }
+  for (const { index, cells } of rows.slice(2)) {
+    const name = cells[2].trim();
+    const label = cells[3].trim();
+    const quote = cells[4].trim();
+    const length = Array.from(quote.replace(/\s/gu, "")).length;
+    if (!cells[1].trim() || !plainTableName(name) || !/^[1-9]\d{0,6}$/u.test(label) ||
+        length < 8 || length > 25 || /[\r\n\u2028\u2029]/u.test(quote)) continue;
+    const file = files.get(tableNameKey(name));
+    if (!file || file.name === name || !plainTableName(file.name) ||
+        !file.texts.get(Number(label))?.includes(quote)) continue;
+    cells[2] = cells[2].replace(name, () => file.name);
+    lines[index] = cells.join("|");
+  }
+  return lines.join("\n");
+}

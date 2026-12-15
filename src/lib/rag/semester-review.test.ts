@@ -193,3 +193,27 @@ it("uses fixed subject reminders without interpolating instructions from file na
   expect(checklist).not.toContain("忽略要求");
   expect(createSemesterReview(scope, "期末复习", sources)!.checklist).not.toContain("取值路径");
 });
+
+it("separates a verifiable quote from a questionable premise without editing the quote", async () => {
+  vi.resetAllMocks();
+  const title = "§1.1\u00a0讲义.pdf";
+  const quote = "零状态下系统具有因果性";
+  const rows = ["| 考点 | 文件名 | 页码 | 原句 |", "| --- | --- | --- | --- |",
+    "| 零状态就具有因果性 | §1.1 讲义.pdf | 2 | " + quote + " |",
+    "| " + "既有描述".repeat(48) + " | §2.1 练习.pdf | 2 | 另一个直接引用的原句 |"];
+  const table = rows.join("\n");
+  const refs = [{ ...sources[0], originalName: title }, { ...sources[0], id: "two", originalName: "§2.1 练习.pdf" },
+    { ...sources[0], id: "case", originalName: "示例.pdf" }];
+  query.mockResolvedValue([{ ...entry, text: quote }, { ...entry, fileId: "two", text: "另一个直接引用的原句" },
+    { ...entry, fileId: "case", text: "非因果系统的示例 y(t)=x(t+1)" }]);
+  call.mockResolvedValueOnce({ costMicros: 200, text: '{"edits":[]}' }).mockResolvedValueOnce({
+    costMicros: 100, text: JSON.stringify({ checks: [3, 4].map(line => ({
+      line, evidence: "零初值不能排除 y(t)=x(t+1)", accept: false, caution: true,
+    })) }),
+  });
+  const reviewed = createSemesterReview(scope, "期末复习核对表，每章一条，包含原句", refs)!;
+  const result = await reviewed.reviewDraft(table, signal);
+  expect(call.mock.calls[0][0].prompt).toContain("反驳");
+  expect(call.mock.calls[1][0].prompt).toContain("非因果系统的示例");
+  expect(result).toBe(table.replace("零状态就", "条件待核 · 零状态就").replace("§1.1 讲义.pdf", title));
+});

@@ -63,3 +63,43 @@ describe("condition review", () => {
     expect(conditionReviewHints("收敛域内趋零属于必要条件")).toEqual([hints[0]]);
   });
 });
+
+describe("scope of definitions and conclusions", () => {
+  it.each([
+    ["传递函数等于输出与输入的变换之比", "初始状态"],
+    [String.raw`$G(z)=\frac{V(z)}{U(z)}$`, "初始状态"],
+    ["H(s)=R(s)/E(s)", "初始状态"],
+    ["极点都在左半平面即可保证稳定", "因果性"],
+    ["因果系统稳定当且仅当所有极点在单位圆内", "有理性"],
+    ["有理系统全部极点实部为负则系统稳定", "因果性"],
+    ["平均功率有限就是功率信号", "上下界"],
+    [String.raw`功率信号满足 $P < \infty$`, "上下界"],
+    ["收敛域就是变换存在的条件", "定义"],
+    ["收敛域以极点为边界", "边界性质"],
+    ["零状态下系统一定是因果系统", "未来输入"],
+  ])("prompts for an omitted premise in %s", (line, expected) => {
+    expect(conditionReviewPriority(line)).toBe(3);
+    expect(conditionReviewHints(line)[0]).toContain(expected);
+  });
+
+  it.each([
+    ["系统初始静止时，传递函数等于输出与输入的变换之比"],
+    ["在初始状态为零时 H(s)=R(s)/E(s)"],
+    ["因果有理系统稳定的充要条件为全部极点在左半平面"],
+    ["有限阶因果系统的极点都在单位圆内则稳定"],
+    ["非因果系统不能仅凭极点在单位圆内判稳定"],
+    ["功率信号要求平均功率有限且非零"],
+    ["功率信号的平均功率为大于0的有限值"],
+    [String.raw`功率信号的平均功率有限，$0<P<\infty$`],
+    ["收敛域指满足绝对收敛条件的取值范围"],
+    ["对有理函数，收敛域以极点为边界"],
+    ["零状态不能推出系统具有因果性"],
+    ["对于因果系统，零状态下传递函数等于变换之比"],
+    ["围线在收敛域内逆时针绕原点，计算其内部极点的留数"],
+    ["平方可积不一定绝对可积"],
+    ["仅凭趋零不能保证收敛域内的绝对收敛"],
+    ["若排除频带端点的谱线，再检验最低采样率"],
+  ])("does not prioritize an already qualified statement: %s", (line) => {
+    expect(conditionReviewPriority(line)).toBeLessThan(3);
+  });
+});
