@@ -7,15 +7,23 @@ const mocks = vi.hoisted(() => ({
   fileFindFirst: vi.fn(),
   fileDelete: vi.fn(),
   fileUpdate: vi.fn(),
+  patchStatus: vi.fn(),
+  providerKey: vi.fn(),
+  embed: vi.fn(),
   deleteStoredObject: vi.fn(),
   deleteChunksByFileAsset: vi.fn(),
   createDocumentChunks: vi.fn(),
   refreshProjectIndex: vi.fn(),
 }));
 
+vi.mock("@/lib/cache/rag-search-cache", () => ({ invalidateSearchCache: vi.fn(async () => {}) }));
+vi.mock("@/lib/cache/rag-file-select-cache", () => ({ invalidateFileSelectCache: vi.fn(async () => {}) }));
+vi.mock("@/lib/data/provider-access", () => ({ getProviderApiKey: mocks.providerKey }));
+vi.mock("@/lib/rag/embedding", () => ({ embedChunksForFile: mocks.embed }));
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $executeRaw: mocks.patchStatus,
     fileAsset: {
       findFirst: mocks.fileFindFirst,
       delete: mocks.fileDelete,
@@ -47,6 +55,7 @@ describe("project file route resources", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
+    mocks.providerKey.mockResolvedValue(undefined);
     mocks.fileFindFirst.mockResolvedValue({
       id: "file-1",
       userId: "user-1",
@@ -104,6 +113,22 @@ describe("project file route resources", () => {
       provider: "local",
       key: "resources/circuit.png",
     });
+  });
+
+  it("only patches embedding state for the same corrected version, preserving cleared page pointers", async () => {
+    mocks.providerKey.mockResolvedValueOnce("test");
+    mocks.embed.mockResolvedValueOnce({ total: 4, embedded: 4 });
+    mocks.patchStatus.mockResolvedValueOnce(1);
+    const response = await PATCH(new Request("http://localhost", {
+      method: "PATCH", body: JSON.stringify({ textContent: "人工修订" }),
+    }), context);
+    expect(response.status).toBe(200);
+    expect(mocks.fileUpdate).toHaveBeenCalledTimes(1);
+    const { processingMetadata, contentFingerprint } = mocks.fileUpdate.mock.calls[0][0].data;
+    expect(processingMetadata.parseRunId).toBeNull();
+    const [sql, ...args] = mocks.patchStatus.mock.calls[0];
+    expect(sql.join(" ")).toContain("->>'parseRunId' IS NULL");
+    expect(args).toEqual(["complete", "file-1", "user-1", contentFingerprint, processingMetadata.correctedAt]);
   });
 
   it("versions manually corrected OCR content", async () => {

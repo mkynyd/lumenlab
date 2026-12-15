@@ -149,6 +149,7 @@ export async function PATCH(
     parsed.data.textContent !== undefined
       ? computeContentFingerprint(parsed.data.textContent)
       : null;
+  const correctedAt = new Date().toISOString();
   await prisma.fileAsset.update({
     where: { id: file.id },
     data: {
@@ -165,7 +166,8 @@ export async function PATCH(
           pipelineVersion: PIPELINE_VERSION,
           // The edited transcript has no physical page map. Do not reuse the old OCR pages.
           parseRunId: null,
-          correctedAt: new Date().toISOString(),
+          correctedAt,
+          embeddingStatus: "partial",
         },
       }),
       ...(parsed.data.category !== undefined && {
@@ -200,23 +202,17 @@ export async function PATCH(
         return null;
       });
       if (stats) {
-        await prisma.fileAsset
-          .update({
-            where: { id: file.id },
-            data: {
-              processingMetadata: {
-                ...(file.processingMetadata &&
-                typeof file.processingMetadata === "object"
-                  ? file.processingMetadata
-                  : {}),
-                embeddingStatus:
-                  stats.total > 0 && stats.embedded === stats.total
-                    ? "complete"
-                    : "partial",
-              },
-            },
-          })
-          .catch(() => {});
+        // A late embedding completion must not restore a pre-edit parseRunId
+        // or replace metadata belonging to a newer correction or reparse.
+        const state = stats.total > 0 && stats.embedded === stats.total ? "complete" : "partial";
+        await prisma.$executeRaw`
+          UPDATE "FileAsset"
+          SET "processingMetadata" = jsonb_set("processingMetadata", '{embeddingStatus}', to_jsonb(${state}::text))
+          WHERE id = ${file.id} AND "userId" = ${session.user.id}
+            AND "contentFingerprint" = ${currentFingerprint}
+            AND "processingMetadata"->>'correctedAt' = ${correctedAt}
+            AND "processingMetadata"->>'parseRunId' IS NULL
+        `.catch(() => {});
       }
     }
   }
