@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   projectFindFirst: vi.fn(),
-  fileAssetCreate: vi.fn(),
-  startFileParseBatch: vi.fn(),
+  findBatch: vi.fn(),
+  createFiles: vi.fn(),
+  createJobs: vi.fn(),
+  startImportBatch: vi.fn(),
   uploadFileBuffer: vi.fn(),
 }));
 
@@ -17,14 +19,17 @@ vi.mock("@/lib/db", () => ({
     project: {
       findFirst: mocks.projectFindFirst,
     },
-    fileAsset: {
-      create: mocks.fileAssetCreate,
-    },
+    fileImportBatch: { findUnique: mocks.findBatch },
+    $transaction: (fn: (tx: unknown) => Promise<unknown>) => fn({
+      fileImportBatch: { create: vi.fn() },
+      fileAsset: { createMany: mocks.createFiles },
+      fileParseJob: { createMany: mocks.createJobs },
+    }),
   },
 }));
 
-vi.mock("@/lib/files/parse-job", () => ({
-  startFileParseBatch: mocks.startFileParseBatch,
+vi.mock("@/lib/document-pipeline/job-runner", () => ({
+  startImportBatch: mocks.startImportBatch,
 }));
 
 vi.mock("@/lib/storage/object-storage", () => ({
@@ -42,21 +47,7 @@ describe("POST /api/projects/[id]/files", () => {
       provider: "qiniu",
       key: "users/user-1/projects/project-1/files/file-1/file.pdf",
     });
-    mocks.fileAssetCreate.mockResolvedValue({
-      id: "file-1",
-      filename: "file.pdf",
-      originalName: "lecture.pdf",
-      mimeType: "application/pdf",
-      size: 7,
-      storageProvider: "qiniu",
-      storagePath: "users/user-1/projects/project-1/files/file-1/file.pdf",
-      status: "parsing",
-      enhancementStatus: "none",
-      processingMetadata: null,
-      category: null,
-      categoryConfidence: null,
-      createdAt: new Date("2026-06-19T00:00:00.000Z"),
-    });
+    mocks.findBatch.mockResolvedValue(null);
   });
 
   it("stores uploaded files through object storage and records the provider", async () => {
@@ -70,6 +61,12 @@ describe("POST /api/projects/[id]/files", () => {
     );
     body.append("category", "政策通知");
 
+    const { createHash } = await import("node:crypto");
+    const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
+    const requestHash = sha(JSON.stringify(["政策通知", [["lecture.pdf", "application/pdf", sha(Uint8Array.of(1,2,3,4,5,6,7))]]]));
+    mocks.findBatch.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      requestHash, rejections: [], files: [{ id: "file-1", mimeType: "application/pdf", status: "parsing" }],
+    });
     const response = await POST(
       { formData: async () => body } as unknown as Request,
       { params: Promise.resolve({ id: "project-1" }) }
@@ -85,17 +82,15 @@ describe("POST /api/projects/[id]/files", () => {
         buffer: expect.any(Buffer),
       })
     );
-    expect(mocks.fileAssetCreate).toHaveBeenCalledWith({
-      data: expect.objectContaining({
+    expect(mocks.createFiles).toHaveBeenCalledWith({
+      data: [expect.objectContaining({
         storageProvider: "qiniu",
         storagePath: "users/user-1/projects/project-1/files/file-1/file.pdf",
         category: "政策通知",
-        categoryConfidence: 1,
-      }),
+        categoryConfidence: 1, importIndex: 0, importBatchId: expect.any(String),
+      })],
     });
-    expect(mocks.startFileParseBatch).toHaveBeenCalledWith({
-      userId: "user-1",
-      fileIds: ["file-1"],
-    });
+    expect(mocks.createJobs).toHaveBeenCalledWith({ data: [{ userId: "user-1", fileAssetId: mocks.createFiles.mock.calls[0][0].data[0].id }] });
+    expect(mocks.startImportBatch).toHaveBeenCalledWith(mocks.createFiles.mock.calls[0][0].data[0].importBatchId);
   });
 });

@@ -190,6 +190,7 @@ model RegistrationSyncNonce {
 model Conversation {
   id                 String   @id @default(cuid())
   userId             String
+  branchPointId      String? // The original reply can be removed without deleting an independent discussion.
   projectId          String? // nullable — existing chats without project remain valid
   title              String   @default("New Chat")
   model              String   @default("deepseek-flash")
@@ -206,6 +207,7 @@ model Conversation {
 
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   project            Project?            @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  branchPoint        Message?            @relation("ConversationBranch", fields: [branchPointId], references: [id], onDelete: SetNull)
   messages           Message[]
   artifacts          Artifact[]
   conversationSkills ConversationSkill[]
@@ -215,6 +217,7 @@ model Conversation {
   @@index([userId])
   @@index([projectId])
   @@index([activeSkillId])
+  @@index([branchPointId, userId])
 }
 
 model Message {
@@ -236,6 +239,7 @@ model Message {
   artifacts                         Artifact[]
   tokenUsage                        TokenUsage?
   attachments                       MessageAttachment[]
+  branches                          Conversation[]      @relation("ConversationBranch")
   agentExecutionsAsUserMessage      AgentExecution[]    @relation("AgentExecutionUserMessage")
   agentExecutionsAsAssistantMessage AgentExecution[]    @relation("AgentExecutionAssistantMessage")
 
@@ -320,6 +324,7 @@ model Project {
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   conversations      Conversation[]
   files              FileAsset[]
+  imports            FileImportBatch[]
   chunks             DocumentChunk[]
   artifacts          Artifact[]
   projectIndex       ProjectIndex?
@@ -331,10 +336,27 @@ model Project {
   @@index([userId])
 }
 
+// One client selection. The scoped request key survives transport retries.
+model FileImportBatch {
+  id              String    @id
+  userId          String
+  projectId       String
+  requestHash     String
+  rejections      Json      @default("[]")
+  createdAt       DateTime  @default(now())
+
+  project Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  files   FileAsset[]
+
+  @@index([projectId, userId])
+}
+
 model FileAsset {
   id                 String   @id @default(cuid())
   userId             String
   projectId          String?
+  importBatchId      String?
+  importIndex        Int?
   filename           String // sanitized storage filename
   originalName       String // original upload filename
   mimeType           String
@@ -356,6 +378,7 @@ model FileAsset {
   project   Project?            @relation(fields: [projectId], references: [id], onDelete: Cascade)
   chunks    DocumentChunk[]
   resources FileAssetResource[]
+  importBatch FileImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
   parseJob  FileParseJob?
   parseRuns DocumentParseRun[]
 
@@ -364,6 +387,7 @@ model FileAsset {
   @@index([status])
   @@index([category])
   @@index([storageProvider])
+  @@unique([importBatchId, importIndex])
 }
 
 model ProjectIndex {
@@ -484,6 +508,7 @@ model FileParseJob {
   fileAssetId  String    @unique
   status       String    @default("pending")
   stage        String    @default("pending")
+  leaseId      String?
   attempt      Int       @default(0)
   strategy     String?
   costEstimate Int?
@@ -498,6 +523,7 @@ model FileParseJob {
 
   @@index([userId])
   @@index([status])
+  @@index([status, updatedAt])
 }
 
 model DocumentChunk {

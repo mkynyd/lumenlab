@@ -1,3 +1,4 @@
+import { READABLE_STATUSES } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import { createTextMessage } from "@/lib/deepseek";
 import { modelForTask } from "@/lib/models/task-routing";
@@ -152,30 +153,30 @@ async function getIndexableFiles(
   options: { includeContent?: boolean } = {}
 ): Promise<IndexFile[]> {
   const includeContent = options.includeContent ?? true;
+  const where = {
+    projectId: input.projectId, userId: input.userId, status: { in: READABLE_STATUSES },
+  };
   const files = await prisma.fileAsset.findMany({
-    where: {
-      projectId: input.projectId,
-      userId: input.userId,
-    },
-    orderBy: { createdAt: "desc" },
+    where, orderBy: [{ createdAt: "desc" }, { id: "asc" }],
     select: {
-      id: true,
-      originalName: true,
-      category: true,
-      categoryConfidence: true,
-      status: true,
-      textContent: includeContent,
-      enhancedContent: includeContent,
-      enhancementStatus: true,
-      processingMetadata: true,
+      id: true, originalName: true, category: true, categoryConfidence: true, status: true,
+      enhancementStatus: true, processingMetadata: true,
     },
   });
-  if (includeContent) return files;
-  // 匹配只需要元数据；不把整份正文拉进 Node，缺少元数据时退化为文件名/分类。
-  return files.map((file) => ({
-    ...file,
-    textContent: null,
-    enhancedContent: null,
+  // New imports already have a summary. Reading every full document on every
+  // completion made ten large lectures trigger 55 full-body reads.
+  const missing = includeContent ? files.filter(file => {
+    const meta = metadataRecord(file.processingMetadata);
+    return typeof meta.summary !== "string" || !meta.summary.trim() || !Array.isArray(meta.keywords);
+  }) : [];
+  const fallback = missing.length ? await prisma.fileAsset.findMany({
+    where: { ...where, id: { in: missing.map(f => f.id) } },
+    select: { id: true, textContent: true, enhancedContent: true },
+  }) : [];
+  const bodies = new Map(fallback.map(file => [file.id, file]));
+  return files.map(file => ({
+    ...file, textContent: bodies.get(file.id)?.textContent ?? null,
+    enhancedContent: bodies.get(file.id)?.enhancedContent ?? null,
   }));
 }
 
@@ -243,6 +244,7 @@ function parseMetadataJson(value: string) {
 
 export async function generateFileIndexMetadata(input: {
   userId: string;
+  projectId?: string;
   filename: string;
   content: string | null;
 }) {
@@ -258,6 +260,7 @@ export async function generateFileIndexMetadata(input: {
 
   try {
     const output = await createTextMessage(apiKey, {
+      usageScope: { userId: input.userId, projectId: input.projectId },
       model: modelForTask("background"),
       maxTokens: 500,
       temperature: 0,
@@ -308,7 +311,7 @@ export async function matchProjectIndex(input: MatchProjectIndexInput): Promise<
   await assertProjectAccess(input);
   const files = await getIndexableFiles(input, { includeContent: false });
   const entries = buildProjectIndexEntries(
-    files.filter((file) => ["parsed", "partial"].includes(file.status))
+    files.filter((file) => READABLE_STATUSES.includes(file.status))
   );
   const limit = input.limit ?? 5;
   const matches = entries

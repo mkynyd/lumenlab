@@ -19,8 +19,10 @@ vi.mock("@/lib/rag/embedding");
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $executeRaw: vi.fn(async () => 1),
     fileAsset: {
       findFirst: vi.fn(),
+      updateMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
     },
@@ -31,6 +33,7 @@ vi.mock("@/lib/db", () => ({
     },
     fileParseJob: {
       upsert: vi.fn(),
+      updateMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
     },
@@ -39,7 +42,7 @@ vi.mock("@/lib/db", () => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    documentPage: { create: vi.fn() },
+    documentPage: { createMany: vi.fn() },
     documentObject: { createMany: vi.fn() },
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   },
@@ -55,7 +58,7 @@ describe("parseFileContent", () => {
     vi.mocked(prisma.documentParseRun.create).mockResolvedValue({} as never);
     vi.mocked(prisma.documentParseRun.update).mockResolvedValue({} as never);
     vi.mocked(prisma.documentParseRun.updateMany).mockResolvedValue({ count: 0 } as never);
-    vi.mocked(prisma.documentPage.create).mockResolvedValue({ id: "page-1" } as never);
+    vi.mocked(prisma.documentPage.createMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.documentObject.createMany).mockResolvedValue({ count: 0 } as never);
   });
 
@@ -249,7 +252,7 @@ describe("parseFileAsset", () => {
     vi.mocked(prisma.documentParseRun.create).mockResolvedValue({} as never);
     vi.mocked(prisma.documentParseRun.update).mockResolvedValue({} as never);
     vi.mocked(prisma.documentParseRun.updateMany).mockResolvedValue({ count: 0 } as never);
-    vi.mocked(prisma.documentPage.create).mockResolvedValue({ id: "page-1" } as never);
+    vi.mocked(prisma.documentPage.createMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.documentObject.createMany).mockResolvedValue({ count: 0 } as never);
     vi.mocked(prisma.fileAssetResource.findMany).mockResolvedValue([]);
     vi.mocked(prisma.fileAssetResource.deleteMany).mockResolvedValue({ count: 0 } as never);
@@ -258,8 +261,10 @@ describe("parseFileAsset", () => {
     vi.mocked(prisma.documentParseRun.create).mockResolvedValue({} as never);
     vi.mocked(prisma.documentParseRun.update).mockResolvedValue({} as never);
     vi.mocked(prisma.documentParseRun.updateMany).mockResolvedValue({ count: 0 } as never);
-    vi.mocked(prisma.documentPage.create).mockResolvedValue({ id: "page-1" } as never);
+    vi.mocked(prisma.documentPage.createMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.documentObject.createMany).mockResolvedValue({ count: 0 } as never);
+    vi.mocked(prisma.fileAsset.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(prisma.fileParseJob.updateMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.fileParseJob.upsert).mockResolvedValue({
       id: "job-1",
       userId: "u1",
@@ -269,6 +274,7 @@ describe("parseFileAsset", () => {
       attempt: 0,
     } as never);
     vi.mocked(prisma.fileParseJob.findUnique).mockResolvedValue({
+      fileAsset: { importBatchId: null },
       id: "job-1",
       userId: "u1",
       fileAssetId: "f1",
@@ -304,9 +310,9 @@ describe("parseFileAsset", () => {
     expect(callTaskModel).toHaveBeenCalledWith(expect.objectContaining({
       ctx: { userId: "u1", projectId: "p1" }, role: "vision", maxOutputTokens: 1000,
     }));
-    expect(prisma.documentPage.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    expect(prisma.documentPage.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
       pageNumber: 1, metadata: expect.objectContaining({ rawText: expect.stringContaining("手写初值") }),
-    }) });
+    })] });
     expect(vectorStore.createDocumentChunks).toHaveBeenCalledWith(expect.objectContaining({
       textContent: expect.stringContaining("手写初值"), blocks: [expect.objectContaining({ pageNumber: 1 })],
     }));
@@ -319,6 +325,25 @@ describe("parseFileAsset", () => {
     await parseFileAsset({ userId: "u1", fileId: "f1" });
     expect(vi.mocked(prisma.fileAsset.update).mock.calls.some(([args]) => "textContent" in args.data)).toBe(false);
     expect(vectorStore.createDocumentChunks).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a stored image with missing transcription as partial in both records", async () => {
+    const { default: sharp } = await import("sharp");
+    vi.mocked(storage.readStoredObject).mockResolvedValue(await sharp({
+      create: { width: 256, height: 128, channels: 3, background: "white" },
+    }).png().toBuffer());
+    vi.mocked(prisma.fileAsset.findFirst).mockResolvedValue({
+      id: "f1", userId: "u1", projectId: "p1", originalName: "image.png", mimeType: "image/png",
+      processingMetadata: { mediaReady: true }, storageProvider: "local", storagePath: "image.png",
+    } as never);
+    vi.mocked(callTaskModel).mockRejectedValue(new Error("offline"));
+    await runParseStages({ fileAssetId: "f1", userId: "u1", jobId: "j", stage: "pending", attempt: 0 }, vi.fn());
+    expect(prisma.fileAsset.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "partial", textContent: "" }),
+    }));
+    expect(prisma.documentParseRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "partial" }),
+    }));
   });
 
   it("does not send non-project images to a model", async () => {
@@ -351,7 +376,7 @@ describe("parseFileAsset", () => {
       if ("textContent" in data) {
         expect(where).toMatchObject({
           id: "f1", userId: "u1", projectId: "p1", contentFingerprint: "sha256:v1:previous",
-          processingMetadata: { path: ["parseRunId"], equals: expect.any(String) },
+          processingMetadata: { path: ["activeParseRunId"], equals: expect.any(String) },
         });
         expect(data.processingMetadata).toMatchObject({ correctedAt: null });
         lost = true;
@@ -489,11 +514,11 @@ describe("parseFileAsset", () => {
         create: expect.objectContaining({ status: "pending", stage: "pending" }),
       })
     );
-    const failedJobUpdate = vi.mocked(prisma.fileParseJob.update).mock.calls.find(
+    const failedJobUpdate = vi.mocked(prisma.fileParseJob.updateMany).mock.calls.find(
       (call) => call[0].data && "status" in call[0].data && call[0].data.status === "failed"
     );
     expect(failedJobUpdate).toBeDefined();
     const data = (failedJobUpdate![0] as { data: { error: string } }).data;
-    expect(data.error).toContain("MinerU failed");
+    expect(data.error).toBe("解析未完成，请重试或核对原文件");
   });
 });

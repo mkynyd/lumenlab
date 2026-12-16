@@ -2,6 +2,7 @@
 
 import { Archive, BookOpen, FileText } from "lucide-react";
 import { CitationRow, type CitationSource } from "@/components/ui/citation-row";
+import { tableHref, tableRefs } from "@/lib/files/table-citation";
 import type { AgentSource } from "@/lib/agent/sources";
 
 const SOURCE_DETAILS = {
@@ -23,8 +24,9 @@ function toCitationSource(source: AgentSource, index: number): CitationSource {
       // Old citations can have labels or malformed URLs. Keep their text readable.
     }
   }
+  const [ref] = tableRefs(source);
   const localHref = source.type === "project_file" && source.fileId
-    ? `/files/${encodeURIComponent(source.fileId)}`
+    ? (ref ? tableHref(source.fileId, ref) : `/files/${encodeURIComponent(source.fileId)}`)
     : undefined;
 
   return {

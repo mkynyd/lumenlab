@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   fileFindFirst: vi.fn(),
   fileDelete: vi.fn(),
   fileUpdate: vi.fn(),
+  runTransaction: vi.fn(),
   patchStatus: vi.fn(),
   providerKey: vi.fn(),
   embed: vi.fn(),
@@ -23,10 +24,12 @@ vi.mock("@/lib/rag/embedding", () => ({ embedChunksForFile: mocks.embed }));
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $transaction: mocks.runTransaction,
     $executeRaw: mocks.patchStatus,
     fileAsset: {
       findFirst: mocks.fileFindFirst,
       delete: mocks.fileDelete,
+      updateMany: mocks.fileUpdate,
       update: mocks.fileUpdate,
     },
   },
@@ -54,6 +57,7 @@ const context = { params: Promise.resolve({ id: "file-1" }) };
 describe("project file route resources", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.runTransaction.mockImplementation(async fn => fn({ fileAsset: { updateMany: mocks.fileUpdate } }));
     mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
     mocks.providerKey.mockResolvedValue(undefined);
     mocks.fileFindFirst.mockResolvedValue({
@@ -65,6 +69,7 @@ describe("project file route resources", () => {
       mimeType: "text/markdown",
       size: 1024,
       status: "parsed",
+      updatedAt: new Date(12345),
       processingMetadata: { parseRunId: "before-edit" },
       textContent: "![电路](pics/circuit.png)",
       enhancedContent: null,
@@ -85,7 +90,7 @@ describe("project file route resources", () => {
     mocks.deleteChunksByFileAsset.mockResolvedValue(undefined);
     mocks.refreshProjectIndex.mockResolvedValue(undefined);
     mocks.fileDelete.mockResolvedValue({ id: "file-1" });
-    mocks.fileUpdate.mockResolvedValue({ id: "file-1" });
+    mocks.fileUpdate.mockResolvedValue({ count: 1 });
     mocks.createDocumentChunks.mockResolvedValue(1);
   });
 
@@ -131,6 +136,31 @@ describe("project file route resources", () => {
     expect(args).toEqual(["complete", "file-1", "user-1", contentFingerprint, processingMetadata.correctedAt]);
   });
 
+  it.each([["A\nB", "A  \nB"], ["A", "    A"], ["é", "e\u0301"]])(
+    "does not overwrite a Markdown-only revision of %s", async (before, after) => {
+      const file = await mocks.fileFindFirst();
+      mocks.fileFindFirst.mockResolvedValueOnce({ ...file, textContent: before });
+      const { file: { baseVersion } } = await (await GET(new Request("http://localhost"), context)).json();
+      mocks.fileFindFirst.mockResolvedValueOnce({ ...file, textContent: after });
+      const response = await PATCH(new Request("http://localhost", {
+        method: "PATCH", body: JSON.stringify({ textContent: "旧草稿", baseVersion }),
+      }), context);
+      expect(response.status).toBe(409);
+      expect(mocks.fileUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("protects a draft from a conflicting saved version or a change during commit", async () => {
+    const save = (baseVersion?: string) => PATCH(new Request("http://localhost", {
+      method: "PATCH", body: JSON.stringify({ textContent: "手工改写", baseVersion }),
+    }), context);
+    expect((await save("older")).status).toBe(409);
+    expect(mocks.fileUpdate).not.toHaveBeenCalled();
+    mocks.fileUpdate.mockResolvedValueOnce({ count: 0 });
+    expect((await save()).status).toBe(409);
+    expect(mocks.createDocumentChunks).not.toHaveBeenCalled();
+  });
+
   it("versions manually corrected OCR content", async () => {
     const response = await PATCH(
       new Request("http://localhost", {
@@ -143,7 +173,7 @@ describe("project file route resources", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.fileUpdate).toHaveBeenCalledWith({
-      where: { id: "file-1" },
+      where: expect.objectContaining({ id: "file-1", userId: "user-1", updatedAt: new Date(12345) }),
       data: expect.objectContaining({
         textContent: "修订后的 OCR 正文",
         contentFingerprint: expect.stringMatching(/^sha256:v1:[a-f0-9]{64}$/),

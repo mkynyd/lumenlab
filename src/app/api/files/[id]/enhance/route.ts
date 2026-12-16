@@ -1,19 +1,14 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { createTextMessage, DeepSeekError } from "@/lib/deepseek";
+import { createTextMessage } from "@/lib/deepseek";
 import { modelForTask } from "@/lib/models/task-routing";
 import type { Prisma } from "@/generated/prisma/client";
-import { getProviderApiKey } from "@/lib/data/provider-access";
 import { getTextCompletionAccess } from "@/lib/models/text-access";
 import { ProviderAccessError } from "@/lib/provider-access";
-import { computeContentFingerprint } from "@/lib/files/content-fingerprint";
-import { createDocumentChunks } from "@/lib/rag/vector-store";
-import { embedChunksForFile } from "@/lib/rag/embedding";
-import { refreshProjectIndex } from "@/lib/rag/project-index";
-import { invalidateSearchCache } from "@/lib/cache/rag-search-cache";
-import { invalidateFileSelectCache } from "@/lib/cache/rag-file-select-cache";
-import { logger } from "@/lib/logger";
+import { publishFileText } from "@/lib/files/publish-text";
+import { isReadable } from "@/lib/files/import-status";
+import { fallbackIndexMetadata } from "@/lib/rag/project-index";
 
 const ENHANCE_PROMPT = `你是大学课程资料 OCR 结果整理器。以下内容来自图片 OCR/视觉解析，可能存在识别错误。
 只做结构化整理和知识增强，不要解题，不要生成最终实验报告，不要编造看不清的数据，不要把不确定内容改成确定结论。
@@ -57,12 +52,17 @@ export async function POST(
   if (!file) {
     return NextResponse.json({ error: "文件不存在" }, { status: 404 });
   }
-  if (!["parsed", "partial"].includes(file.status) || !file.textContent) {
+  if (!isReadable(file) || !file.textContent?.trim()) {
     return NextResponse.json(
       { error: "请先完成文件解析，再进行知识增强" },
       { status: 400 }
     );
   }
+
+  const previous = metadataWith(file.processingMetadata, {});
+  const inProgress = () => NextResponse.json({ error: "资料正在更新，请稍后再试" }, { status: 409 });
+  if (previous.enhancementRunId && typeof previous.enhanceStartedAt === "string" &&
+      Date.now() - Date.parse(previous.enhanceStartedAt) < 10 * 60_000) return inProgress();
 
   let apiKey: string;
   try {
@@ -79,15 +79,24 @@ export async function POST(
     );
   }
 
-  await prisma.fileAsset.update({
-    where: { id: file.id },
-    data: { enhancementStatus: "enhancing" },
+  // Keep the published text searchable while a replacement is being computed.
+  const runId = crypto.randomUUID();
+  const claimed = await prisma.fileAsset.updateMany({
+    where: { id, userId, updatedAt: file.updatedAt, contentFingerprint: file.contentFingerprint, status: file.status },
+    data: {
+      enhancementStatus: file.enhancementStatus === "enhanced" ? "enhanced" : "enhancing",
+      processingMetadata: metadataWith(previous, {
+        enhancementRunId: runId, enhanceStartedAt: new Date().toISOString(),
+      }),
+    },
   });
+  if (!claimed.count) return inProgress();
 
   try {
     const enhancedContent = await createTextMessage(
       apiKey,
       {
+        usageScope: { userId, projectId: file.projectId ?? undefined },
         model: modelForTask("background"),
         system: ENHANCE_PROMPT,
         prompt: file.textContent,
@@ -95,85 +104,31 @@ export async function POST(
         temperature: 0.2,
       }
     );
+    if (!enhancedContent.trim()) throw new Error("empty enhancement");
     const enhancedAt = new Date().toISOString();
-    const currentFingerprint = computeContentFingerprint(enhancedContent);
-    await prisma.fileAsset.update({
-      where: { id: file.id },
-      data: {
-        enhancedContent,
-        enhancementStatus: "enhanced",
-        contentFingerprint: currentFingerprint,
-        processingMetadata: metadataWith(file.processingMetadata, {
-          enhancedAt,
-          enhancedByModel: modelForTask("background"),
-          enhanceWarnings: [],
-        }),
-      },
+    const saved = await publishFileText({
+      file, content: enhancedContent, version: { enhancedAt, runId },
+      data: { enhancedContent, enhancementStatus: "enhanced" },
+      metadata: metadataWith(previous, {
+        ...fallbackIndexMetadata({ filename: file.originalName, content: enhancedContent }),
+        enhancedByModel: modelForTask("background"), enhanceWarnings: [],
+      }),
     });
-    // 检索索引同步:增强内容需要重建分块、向量与项目索引,
-    // 否则检索仍命中旧 chunk,来源面板与回答内容会与增强结果分裂。
-    try {
-      await createDocumentChunks({
-        fileAssetId: file.id,
-        projectId: file.projectId,
-        userId,
-        textContent: enhancedContent,
-        title: file.originalName,
-        blocks: [],
-        assetResourceUrlMap: new Map(),
-      });
-      const bailianKey = await getProviderApiKey(userId, "bailian").catch(
-        () => undefined
-      );
-      if (bailianKey) {
-        const stats = await embedChunksForFile({
-          fileAssetId: file.id,
-          apiKey: bailianKey,
-        });
-        await prisma.fileAsset.update({
-          where: { id: file.id },
-          data: {
-            processingMetadata: metadataWith(file.processingMetadata, {
-              embeddingStatus:
-                stats.total > 0 && stats.embedded === stats.total
-                  ? "complete"
-                  : "partial",
-            }),
-          },
-        });
-      }
-      if (file.projectId) {
-        await refreshProjectIndex({
-          userId,
-          projectId: file.projectId,
-        }).catch(() => {});
-        await invalidateSearchCache(file.projectId);
-        await invalidateFileSelectCache(file.projectId);
-      }
-    } catch (error) {
-      logger.warn("文件增强后检索索引同步失败", {
-        fileId: file.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    if (!saved) return NextResponse.json({ error: "资料已更新，未应用旧版整理结果" }, { status: 409 });
     return NextResponse.json({
-      success: true,
-      enhancementStatus: "enhanced",
-      enhancedAt,
-      summary: enhancedContent.slice(0, 200),
+      success: true, enhancementStatus: "enhanced", enhancedAt, summary: enhancedContent.slice(0, 200),
     });
-  } catch (error) {
-    const message =
-      error instanceof DeepSeekError
-        ? error.message
-        : "知识增强失败，请稍后重试";
-    await prisma.fileAsset.update({
-      where: { id: file.id },
+  } catch {
+    const message = "知识增强失败，请稍后重试";
+    await prisma.fileAsset.updateMany({
+      where: {
+        id, userId, status: file.status, contentFingerprint: file.contentFingerprint,
+        processingMetadata: { path: ["enhancementRunId"], equals: runId },
+      },
       data: {
-        enhancementStatus: "failed",
-        processingMetadata: metadataWith(file.processingMetadata, {
-          enhanceError: message.slice(0, 300),
-          enhanceFailedAt: new Date().toISOString(),
+        enhancementStatus: file.enhancedContent ? file.enhancementStatus : "failed",
+        processingMetadata: metadataWith(previous, {
+          enhancementRunId: null, enhanceStartedAt: null, enhanceError: message, enhanceFailedAt: new Date().toISOString(),
         }),
       },
     });

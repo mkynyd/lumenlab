@@ -5,6 +5,32 @@ import type { ToolMetadata } from "../types";
 import type { ToolRunner } from "../tools/tool-runner";
 
 describe("runAgentLoop", () => {
+  it("withholds the solution in both live events and a replayed hint", async () => {
+    const initialRound = providerRound({ rawContent: "第 2 步错了。\n答案：B", toolCalls: [] });
+    initialRound.getRawReasoning = () => "答案 B";
+    initialRound.events = new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: "reasoning_delta", text: "答案 B" });
+        controller.enqueue({ type: "text_delta", text: initialRound.getRawContent() });
+        controller.close();
+      },
+    });
+    const live = vi.fn();
+    const result = await runAgentLoop({
+      provider: {} as ProviderAdapter, initialRound, model: "deepseek-v4-pro",
+      withholdSolutions: true, thinkingEnabled: true, reasoningEffort: "max", activeTools: [],
+      messages: initialRound.requestMessages, context: {
+        userId: "u", conversationId: "c", sessionApprovals: new Map(),
+        reviewDraft: async draft => draft.split("\n")[0],
+      },
+      signal: new AbortController().signal, toolRunner: { run: vi.fn() }, emit: () => {},
+      audit: async () => {}, onModelEvent: live,
+    });
+    expect(live).toHaveBeenCalledExactlyOnceWith({ type: "text_delta", text: "第 2 步错了。" });
+    expect(result.finalRound.getRawReasoning()).toBe("");
+    expect(await readText(result.finalRound.events)).toBe("第 2 步错了。");
+  });
+
   it("returns a bounded UI repair receipt and commits a second preview with metered usage", async () => {
     const declaration = (tone: string) => ":::lumen-ui v1 inline\n" + JSON.stringify({
       id: "lesson", nodes: [{ id: "flow", type: "flow", props: { nodes: [{ id: "start", label: "第一步", tone }] } }],
@@ -804,27 +830,45 @@ it("keeps truncated semester text with an explicit notice, no review or retry", 
   expect(reviewDraft).not.toHaveBeenCalled();
 });
 
-it.each([[true, true], [true, false], [false, true], [false, false]])("respects the table-only flag %s on stalled reads %s", async (reviewTableOnly, stalled) => {
+it.each([
+  [true, true, false], [true, false, false], [false, true, false], [false, false, false],
+  [false, true, true], [false, false, true],
+])("meters stop rounds (table-only %s, stalled %s, terminal error %s)", async (reviewTableOnly, stalled, broken) => {
+  const onRoundUsage = vi.fn(async () => undefined);
+  const usage = { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 };
   const initialRound = providerRound({
+    usage,
     rawContent: "",
     toolCalls: [{ id: "read-1", name: "document.read", input: { file: "lecture.pdf" }, source: "native" }],
   });
-  const continueRound = vi.fn().mockResolvedValue(providerRound({ rawContent: "done", toolCalls: [] }));
+  const last = providerRound({ rawContent: "done", toolCalls: [], usage });
+  if (broken) last.events = new ReadableStream({ start(controller) { controller.error(new Error("terminal failure")); } });
+  const continueRound = vi.fn().mockResolvedValue(last);
   if (stalled) continueRound.mockResolvedValueOnce(providerRound({
-    rawContent: "",
+    rawContent: "", usage,
     toolCalls: [{ id: "read-2", name: "document.read", input: { file: "other.pdf" }, source: "native" }],
   }));
-  const result = await runAgentLoop({
+  const pending = runAgentLoop({
     provider: { continueRound, toolProtocol: () => "native" } as unknown as ProviderAdapter,
     initialRound, model: "deepseek-flash", thinkingEnabled: false, reasoningEffort: "low",
-    maxRounds: stalled ? 4 : 1, reviewTableOnly,
+    maxRounds: stalled ? 4 : 1, reviewTableOnly, onRoundUsage,
     activeTools: [tool("document.read")], messages: initialRound.requestMessages,
     context: { userId: "student", conversationId: "chat", sessionApprovals: new Map() },
     signal: new AbortController().signal,
     toolRunner: { run: vi.fn().mockResolvedValue(stalled ? { status: "failed", executionId: "1", code: "HANDLER_ERROR", error: "failed" } : { status: "succeeded", executionId: "1", summary: { text: "已取得内容" } }) },
     emit: () => {}, audit: vi.fn(),
   });
+  if (broken) {
+    await expect(pending).rejects.toThrow("terminal failure");
+    expect(onRoundUsage).toHaveBeenCalledTimes(stalled ? 3 : 2);
+    expect(onRoundUsage).toHaveBeenLastCalledWith({ round: stalled ? 2 : 1, usage });
+    return;
+  }
+  const result = await pending;
   expect(result.status).toBe("completed");
+  expect(onRoundUsage).toHaveBeenCalledTimes(stalled ? 3 : 2);
+  expect(onRoundUsage).toHaveBeenLastCalledWith({ round: stalled ? 2 : 1, usage });
+  expect(result.usage?.total_tokens).toBe(stalled ? 21 : 14);
   expect(result.stopReason).toBe(stalled ? "no_progress" : "round_limit");
   const text = continueRound.mock.calls.at(-1)![0].stopInstruction;
   expect(text).toContain(stalled ? "未产生新信息" : "上限");

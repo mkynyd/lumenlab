@@ -1,3 +1,4 @@
+import { isReadable } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import { assertProjectOwned } from "../shared/sanitize";
 
@@ -27,8 +28,10 @@ export async function listProjectFiles(
       mimeType: f.mimeType,
       sizeKb: Math.round(f.size / 1024),
       status: f.status,
+      readable: isReadable(f),
       category: f.category,
     })),
     count: files.length,
+    readableCount: files.filter(isReadable).length,
   };
 }

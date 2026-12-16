@@ -51,6 +51,7 @@ export function ChatArea({
   initialMessages,
 }: ChatAreaProps) {
   const {
+    conversationId,
     messages,
     intelligentUIStream,
     isStreaming,
@@ -244,6 +245,7 @@ export function ChatArea({
       ) : (
         <div className="relative flex min-h-0 flex-1 flex-col">
           <VirtualMessageList
+            conversationId={conversationId}
             messages={messages}
             intelligentUIStream={intelligentUIStream}
             onIntelligentDraft={onIntelligentDraft}

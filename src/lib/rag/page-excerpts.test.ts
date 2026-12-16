@@ -28,7 +28,7 @@ describe("loadPageExcerpts", () => {
     ] });
     expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     expect([...result]).toEqual([
-      ["f", [{ pageNumber: 2, text: "正文" }]],
+      ["f", [{ pageNumber: 2, text: "正文", clipped: true }]],
       ["b", [{ pageNumber: 2, text: "正文", clipped: true }]],
     ]);
   });

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkRateLimit, RateLimits } from "@/lib/rate-limit";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getTextCompletionAccess } from "@/lib/models/text-access";
@@ -6,11 +7,12 @@ import { ProviderAccessError } from "@/lib/provider-access";
 import {
   compressHistory,
   buildCompressedMessages,
-  DEFAULT_PROTECTED_WINDOW,
+  summaryContent,
+  compressionIds,
 } from "@/lib/chat/compression";
 import { checkContextBudget } from "@/lib/tokens";
 import { logger } from "@/lib/logger";
-import type { Prisma } from "@/generated/prisma/client";
+import { PrismaConversationAdapter, StaleCompressionError } from "@/lib/agent/persistence/prisma-conversation-adapter";
 import { excludingSubtype } from "@/lib/agent/persistence/message-subtype";
 
 export async function POST(request: NextRequest) {
@@ -41,18 +43,25 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "对话不存在" }, { status: 404 });
   }
 
+  if ((prompt?.length ?? 0) > 1000) return NextResponse.json({ error: "压缩要求请控制在 1000 字以内" }, { status: 400 });
+  const rate = await checkRateLimit(`compact:${userId}`, RateLimits.CHAT.max, RateLimits.CHAT.window);
+  if (!rate.allowed) return NextResponse.json({ error: "请求太频繁，请稍后再试" }, { status: 429 });
+
   const history = await prisma.message.findMany({
     where: {
       conversationId: conversation.id,
       ...excludingSubtype("compressed-replaced"),
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true, role: true, content: true },
+    select: { id: true, role: true, content: true, subtype: true },
   });
 
   if (history.length === 0) {
     return NextResponse.json({ error: "对话没有消息" }, { status: 400 });
   }
+
+  const messageIds = compressionIds(history);
+  if (!messageIds.length) return NextResponse.json({ success: false, message: "没有需要压缩的内容" });
 
   let apiKey: string;
   try {
@@ -63,7 +72,7 @@ export async function POST(request: NextRequest) {
         error:
           error instanceof ProviderAccessError
             ? error.message
-            : "DeepSeek API Key 暂时不可用",
+            : "服务密钥暂时不可用",
       },
       { status: 403 }
     );
@@ -73,6 +82,7 @@ export async function POST(request: NextRequest) {
     const result = await compressHistory({
       apiKey,
       messages: history,
+      usageScope: { userId, conversationId, projectId: conversation.projectId ?? undefined },
       userPrompt: prompt,
     });
 
@@ -83,39 +93,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const summaryMessage = await prisma.message.create({
-      data: {
-        conversationId: conversation.id,
-        role: "system",
-        content: `【此前对话压缩上下文】\n${result.summary}\n\n请在后续回答中继承这些事实与约束。`,
-        subtype: "context-summary",
-        metadata: {
-          compressedCount: result.compressedCount,
-          userPrompt: prompt || null,
-        } as Prisma.InputJsonValue,
-      },
-    });
-
-    // 把已进入摘要的旧消息标记为 replaced,避免后续请求再次加载。
-    const dialogue = history.filter(
-      (m) => m.role === "user" || m.role === "assistant"
-    );
-    const compressibleCount = Math.max(
-      0,
-      dialogue.length - DEFAULT_PROTECTED_WINDOW * 2
-    );
-    await prisma.message.updateMany({
-      where: {
-        conversationId: conversation.id,
-        id: { in: dialogue.slice(0, compressibleCount).map((m) => m.id) },
-      },
-      data: {
-        subtype: "compressed-replaced",
-        metadata: {
-          replacedBySummaryId: summaryMessage.id,
-          replacedAt: new Date().toISOString(),
-        } as Prisma.InputJsonValue,
-      },
+    const summaryMessage = await new PrismaConversationAdapter().createContextSummary({
+      conversationId, content: summaryContent(result.summary), messageIds,
+      compressedCount: result.compressedCount,
     });
 
     const reCheck = checkContextBudget(
@@ -130,7 +110,10 @@ export async function POST(request: NextRequest) {
       ratio: reCheck.ratio,
     });
   } catch (err) {
-    logger.error("手动压缩失败", { error: String(err), conversationId });
+    if (err instanceof StaleCompressionError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    logger.error("手动压缩失败", { conversationId });
     return NextResponse.json(
       { error: "压缩失败，请稍后重试" },
       { status: 500 }

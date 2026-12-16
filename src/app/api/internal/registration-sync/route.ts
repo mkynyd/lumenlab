@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey } from "node:crypto";
+import { createHash, createHmac, createPrivateKey } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { encrypt } from "@/lib/crypto";
@@ -68,7 +68,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "同步载荷无效" }, { status: 400 });
   }
 
-  const payloadDigest = createHash("sha256").update(body).digest("hex");
+  // Each delivery uses a fresh AES key and nonce. Compare the validated
+  // logical snapshot, but continue recognizing the old ciphertext digest.
+  const payloadDigest = createHmac("sha256", secret)
+    .update("registration-snapshot/v1\0").update(JSON.stringify(snapshot)).digest("hex");
+  const legacyDigest = createHash("sha256").update(body).digest("hex");
   const pepper = process.env.REGISTRATION_CODE_PEPPER;
   if (!pepper) {
     return NextResponse.json(
@@ -94,7 +98,7 @@ export async function POST(request: Request) {
           where: { externalId: snapshot.publicationId },
         });
         if (existing) {
-          if (existing.payloadDigest !== payloadDigest) {
+          if (existing.payloadDigest !== payloadDigest && existing.payloadDigest !== legacyDigest) {
             throw new Error("publication_conflict");
           }
           return {
@@ -245,14 +249,13 @@ export async function POST(request: Request) {
     ) {
       return NextResponse.json({ error: "同步请求已处理" }, { status: 409 });
     }
-    const message =
-      error instanceof Error ? error.message : "sync_failed";
-    const status =
-      message === "stale_version" ||
-      message === "publication_conflict" ||
-      message === "redemption_limit_below_usage"
-        ? 409
-        : 500;
-    return NextResponse.json({ error: message }, { status });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
+      return NextResponse.json({ error: "publication_conflict" }, { status: 409 });
+    }
+    const message = error instanceof Error ? error.message : "";
+    if (["stale_version", "publication_conflict", "redemption_limit_below_usage"].includes(message)) {
+      return NextResponse.json({ error: message }, { status: 409 });
+    }
+    return NextResponse.json({ error: "sync_failed" }, { status: 500 });
   }
 }

@@ -1,7 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { TransferFailures, UploadProgress } from "./upload-progress";
 import { CloudUpload } from "iconoir-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,10 +21,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { FILE_CATEGORIES, type FileCategory } from "@/lib/file-categories";
-import { useUploadFiles } from "@/lib/hooks/use-project-files";
+import { useFileTransfers, type FailedTransfer } from "@/lib/hooks/use-project-files";
 import { useProjects } from "@/lib/hooks/use-projects";
-import { validateUploadBatch } from "@/lib/files/file-upload-policy";
-import { errorMessage } from "@/lib/api/client";
+import { ACCEPT_ATTRIBUTE, validateUploadBatch } from "@/lib/files/allowed-extensions";
 
 interface FileUploadDialogProps {
   trigger: React.ReactNode;
@@ -39,29 +39,24 @@ export function FileUploadDialog({
   trigger,
   defaultProjectId,
 }: FileUploadDialogProps) {
-  const queryClient = useQueryClient();
   const projectsQuery = useProjects();
   const [open, setOpen] = useState(false);
   const [projectId, setProjectId] = useState(defaultProjectId ?? "");
   const [category, setCategory] = useState<FileCategory | "">("");
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{
-    succeeded: number;
-    failed: number;
-  } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  const uploadMutation = useUploadFiles(projectId);
+  const uploads = useFileTransfers(projectId);
 
   function reset() {
     setFiles([]);
     setError(null);
-    setResult(null);
+    uploads.reset();
     if (inputRef.current) inputRef.current.value = "";
   }
 
   function handleOpenChange(next: boolean) {
+    if (uploads.isPending) return;
     setOpen(next);
     if (!next) {
       reset();
@@ -72,7 +67,6 @@ export function FileUploadDialog({
 
   function handleFiles(next: FileList | null) {
     setError(null);
-    setResult(null);
     const picked = next ? Array.from(next) : [];
     if (picked.length === 0) {
       setFiles([]);
@@ -91,31 +85,25 @@ export function FileUploadDialog({
 
   const canSubmit = Boolean(projectId && category && files.length > 0);
 
-  async function submit() {
-    if (!canSubmit || !category) return;
+  async function submit(selection = files, kind = category, previous?: FailedTransfer) {
+    if (!projectId || !selection.length || !kind || uploads.isPending) return;
     setError(null);
-    try {
-      const response = await uploadMutation.mutateAsync({
-        files,
-        category: category as FileCategory,
-      });
-      setResult({
-        succeeded: (result?.succeeded ?? 0) + response.summary.succeeded,
-        failed: response.summary.failed,
-      });
-      setFiles(response.errors.map((failure) => files[failure.index]));
-      if (response.errors.length) setError(response.errors.map((failure) => `${failure.name}：${failure.error}`).join("；"));
+    const batch = validateUploadBatch(selection);
+    if (!batch.ok) {
+      setError(batch.error);
+      return;
+    }
+    await uploads.transfer(selection, kind, previous);
+    if (selection === files) {
+      setFiles([]);
       if (inputRef.current) inputRef.current.value = "";
-      queryClient.invalidateQueries({ queryKey: ["files"] });
-    } catch (uploadError) {
-      setError(errorMessage(uploadError, "上传失败，请稍后重试"));
     }
   }
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>上传资料</DialogTitle>
           <DialogDescription>
@@ -128,14 +116,15 @@ export function FileUploadDialog({
             <label className="text-xs text-[var(--color-text-secondary)]">
               归属项目
             </label>
-            <Select value={projectId} onValueChange={setProjectId}>
+            <Select value={projectId} disabled={uploads.isPending || uploads.failed.length > 0}
+              onValueChange={value => { uploads.reset(); setProjectId(value); }}>
               <FilterSelectTrigger
                 className="w-full"
                 aria-label="选择归属项目"
               >
                 <SelectValue placeholder="选择一个项目" />
               </FilterSelectTrigger>
-              <FilterSelectContent className="w-80">
+              <FilterSelectContent className="w-80 max-w-[calc(100vw-2rem)]">
                 {(projectsQuery.data ?? []).map((project) => (
                   <SelectItem key={project.id} value={project.id}>
                     {project.name}
@@ -150,6 +139,7 @@ export function FileUploadDialog({
               文件分类
             </label>
             <Select
+              disabled={uploads.isPending}
               value={category}
               onValueChange={(value) => setCategory(value as FileCategory)}
             >
@@ -170,20 +160,17 @@ export function FileUploadDialog({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs text-[var(--color-text-secondary)]">
-              选择文件
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--color-project-control)] px-3 py-2 text-xs focus-within:outline-2 focus-within:outline-[var(--color-accent)]">
+              <span className="text-[var(--color-text-primary)]">选择文件</span>
+              <input ref={inputRef} type="file" aria-label="选择文件" accept={ACCEPT_ATTRIBUTE}
+                disabled={uploads.isPending} multiple onChange={(event) => handleFiles(event.target.files)}
+                className="sr-only" />
+              {files.length > 0 && <span className="text-[var(--color-text-secondary)]">已选择 {files.length} 个文件</span>}
             </label>
-            <input
-              ref={inputRef}
-              type="file"
-              multiple
-              onChange={(event) => handleFiles(event.target.files)}
-              className="block w-full cursor-pointer rounded-[var(--radius-md)] bg-[var(--color-project-control)] px-3 py-2 text-xs text-[var(--color-text-secondary)] file:mr-3 file:rounded-full file:border-0 file:bg-[var(--color-panel)] file:px-3 file:py-1 file:text-xs file:text-[var(--color-text-primary)]"
-            />
             {files.length > 0 && (
-              <p className="text-xs text-[var(--color-text-tertiary)]">
-                已选择 {files.length} 个文件
-              </p>
+              <ul className="max-h-24 space-y-1 overflow-y-auto text-xs leading-5 text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+                {files.map((file, index) => <li key={index}>{file.name}</li>)}
+              </ul>
             )}
           </div>
 
@@ -193,14 +180,15 @@ export function FileUploadDialog({
             </p>
           )}
 
-          {result && (
+          {uploads.isPending && <UploadProgress percent={uploads.percent} />}
+          <TransferFailures failed={uploads.failed} busy={uploads.isPending} onRetry={(item, file) => void submit(file ? [file] : item.files, item.category, item)} />
+          {uploads.succeeded > 0 && (
             <p
               role="status"
               className="rounded-[var(--radius-md)] bg-[var(--color-success-muted)] px-3 py-2 text-xs text-[var(--color-success)]"
             >
-              已上传 {result.succeeded} 个文件
-              {result.failed > 0 ? `，${result.failed} 个失败` : ""}
-              ，解析完成后会出现在列表里。
+              已上传 {uploads.succeeded} 份文件
+              <Link className="ml-2 underline underline-offset-2" href={`/projects/${projectId}?imports=1`}>查看导入进度</Link>
             </p>
           )}
 
@@ -208,17 +196,18 @@ export function FileUploadDialog({
             <Button
               variant="ghost"
               size="sm"
+              disabled={uploads.isPending}
               onClick={() => handleOpenChange(false)}
             >
               关闭
             </Button>
             <Button
               size="sm"
-              disabled={!canSubmit || uploadMutation.isPending}
+              disabled={!canSubmit || uploads.isPending}
               onClick={() => void submit()}
             >
               <CloudUpload width={15} height={15} strokeWidth={1.8} />
-              {uploadMutation.isPending ? "上传中…" : result?.failed ? "重试失败文件" : "上传"}
+              {uploads.isPending ? "上传中…" : "上传"}
             </Button>
           </div>
         </div>

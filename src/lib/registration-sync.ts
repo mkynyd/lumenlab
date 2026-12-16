@@ -35,16 +35,15 @@ const credentialProfileSchema = z
         path: ["credentials"],
       });
     }
-    if (
-      !profile.credentials.some(
-        (credential) =>
-          credential.provider === "deepseek" &&
-          credential.status === "active"
-      )
-    ) {
+    // Current publishers supply Bailian. Accept previously issued DeepSeek
+    // groups during the independent admin rollout. A disabled group must still
+    // be synchronizable, even if its final credential has been disabled too.
+    if (profile.status === "active" && !profile.credentials.some(credential =>
+      credential.status === "active" && (credential.provider === "bailian" || credential.provider === "deepseek")
+    )) {
       context.addIssue({
         code: "custom",
-        message: "密钥组必须包含已启用的 DeepSeek Key",
+        message: "启用的密钥组缺少可用的聊天凭证",
         path: ["credentials"],
       });
     }
@@ -74,6 +73,15 @@ export const registrationSnapshotSchema = z
     const profileIds = new Set(
       snapshot.credentialProfiles.map((profile) => profile.id)
     );
+    for (const [field, ids] of [
+      ["credentialProfiles", snapshot.credentialProfiles.map(profile => profile.id)],
+      ["credentials", snapshot.credentialProfiles.flatMap(profile => profile.credentials.map(item => item.id))],
+      ["registrationCodes", snapshot.registrationCodes.map(code => code.id)],
+    ] as const) {
+      if (new Set(ids).size !== ids.length) {
+        context.addIssue({ code: "custom", message: "发布快照包含重复标识", path: [field] });
+      }
+    }
     for (const [index, code] of snapshot.registrationCodes.entries()) {
       if (!profileIds.has(code.credentialProfileId)) {
         context.addIssue({

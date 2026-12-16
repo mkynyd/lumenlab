@@ -18,6 +18,12 @@ export function getEffectiveFileContent(
   return file.textContent || "";
 }
 
+// Edits distinguish exact Markdown, including hard breaks and leading indentation.
+// Deduplication below intentionally ignores some of those differences.
+export function textEditVersion(content: string): string {
+  return `text:v1:${createHash("sha256").update(content, "utf8").digest("hex")}`;
+}
+
 export function normalizeFingerprintContent(content: string): string {
   return content
     .normalize("NFC")

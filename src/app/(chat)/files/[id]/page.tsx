@@ -39,6 +39,8 @@ function FileDetail() {
     queryFn: () => fetchJson<{ file: PageFileDetail }>(`/api/files/${fileId}`),
   });
   const file = detailQuery.data?.file;
+  const name = file?.originalName ?? "加载中…";
+  const dot = name.lastIndexOf(".");
 
   function ask() {
     const trimmed = question.trim();
@@ -78,17 +80,18 @@ function FileDetail() {
             <>
               <Link
                 href={`/projects/${file.projectId}`}
-                className="max-w-40 shrink-0 truncate text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)]"
+                className="hidden max-w-40 shrink-0 truncate sm:block text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)]"
               >
                 {file.projectName ?? "所属项目"}
               </Link>
-              <span aria-hidden className="shrink-0 text-[var(--color-text-tertiary)]">
+              <span aria-hidden className="hidden shrink-0 sm:block text-[var(--color-text-tertiary)]">
                 /
               </span>
             </>
           )}
-          <span className="truncate font-medium text-[var(--color-text-primary)]">
-            {file?.originalName ?? "加载中…"}
+          <span title={name} className="flex min-w-0 font-medium text-[var(--color-text-primary)]">
+            <span className="truncate">{dot > 0 ? name.slice(0, dot) : name}</span>
+            {dot > 0 && <span className="max-w-[5rem] shrink-0 truncate">{name.slice(dot)}</span>}
           </span>
         </nav>
       </header>
@@ -96,6 +99,7 @@ function FileDetail() {
       <FileDetailDialog
         file={{ id: fileId }}
         shell="embedded"
+        cellKey={searchParams.get("cell") ?? undefined}
         onClose={() => router.replace(returnHref)}
         onChanged={() => void detailQuery.refetch()}
       />
@@ -132,7 +136,7 @@ function FileDetail() {
             <Send width={15} height={15} strokeWidth={1.8} />
           </Button>
         </div>
-        <p className="mt-1.5 text-center text-[11px] text-[var(--color-text-tertiary)]">
+        <p className="mt-1.5 hidden text-center text-[11px] sm:block text-[var(--color-text-tertiary)]">
           问题会带到该文件所属项目的对话里继续
         </p>
       </footer>

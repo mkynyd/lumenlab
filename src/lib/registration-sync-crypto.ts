@@ -29,19 +29,13 @@ export function verifySyncSignature({
   signature,
   secret,
 }: VerifySyncSignatureInput): boolean {
-  if (!body || !timestamp || !nonce || !signature || !secret) return false;
+  if (!body || !timestamp || !nonce || !secret || !/^[0-9a-f]{64}$/i.test(signature)) return false;
 
   const expected = createHmac("sha256", secret)
     .update(`${timestamp}.${nonce}.${body}`)
     .digest();
 
-  let provided: Buffer;
-  try {
-    provided = Buffer.from(signature, "hex");
-  } catch {
-    return false;
-  }
-
+  const provided = Buffer.from(signature, "hex");
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 

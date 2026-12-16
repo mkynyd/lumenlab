@@ -8,7 +8,6 @@ import {
   Download,
   Eye,
   NavArrowRight,
-  Page,
   Trash,
 } from "iconoir-react";
 import { FILE_CATEGORIES } from "@/lib/file-categories";
@@ -33,20 +32,29 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Spinner } from "@/components/ui/spinner";
+import type { ProjectFile } from "@/lib/api/types";
+import { importFileLabel, pageProgress } from "@/lib/files/import-status";
+import { ImportControls } from "./import-controls";
 
-export interface ProjectFile {
-  id: string;
-  filename: string;
-  originalName: string;
-  mimeType: string;
-  size: number;
-  status: string;
-  category?: string | null;
-  categoryConfidence?: number | null;
-  enhancementStatus?: string;
-  processingMetadata?: Record<string, unknown> | null;
-  createdAt: string;
+export type { ProjectFile } from "@/lib/api/types";
+
+function fileInfo(file: ProjectFile) {
+  const bytes = file.size;
+  const size = bytes < 1024 ? `${bytes} B`
+    : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  const date = new Date(file.createdAt);
+  if (!Number.isFinite(date.getTime())) return size;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${size} · ${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function Filename({ name }: { name: string }) {
+  const split = name.lastIndexOf(".");
+  return (
+    <span className="block text-[13px] font-medium leading-[1.4] [overflow-wrap:anywhere]" title={name}>
+      {split > 0 ? <>{name.slice(0, split)}<span className="whitespace-nowrap">{name.slice(split)}</span></> : name}
+    </span>
+  );
 }
 
 export interface FileSelectionIntent {
@@ -56,6 +64,7 @@ export interface FileSelectionIntent {
 }
 
 interface FileListProps {
+  projectId?: string;
   files: ProjectFile[];
   selectedIds: Set<string>;
   onToggle: (id: string, intent: FileSelectionIntent) => void;
@@ -96,6 +105,7 @@ function groupedFiles(files: ProjectFile[]) {
 }
 
 export function FileList({
+  projectId,
   files,
   selectedIds,
   onToggle,
@@ -108,6 +118,15 @@ export function FileList({
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<ProjectFile | null>(null);
 
+  const indexById = new Map(files.map((file, index) => [file.id, index]));
+  const activeIds = new Set(files.flatMap(f => f.importBatchId && (f.status === "parsing" || f.status === "paused") ? [f.importBatchId] : []));
+  const batches = new Map<string, ProjectFile[]>();
+  for (const file of files) {
+    const id = file.importBatchId;
+    if (!projectId || !id || !activeIds.has(id)) continue;
+    if (!batches.has(id)) batches.set(id, []);
+    batches.get(id)!.push(file);
+  }
   const filteredFiles = searchQuery.trim()
     ? files.filter((file) =>
         file.originalName.toLowerCase().includes(searchQuery.toLowerCase())
@@ -153,7 +172,11 @@ export function FileList({
 
   function renderFile(file: ProjectFile, index: number) {
     const selected = selectedIds.has(file.id);
-    const parsing = file.status === "parsing";
+    const pages = pageProgress(file);
+    const error = file.processingMetadata?.parseError;
+    const failed = file.status === "failed" || (file.parseJob?.status === "failed" && !!error);
+    const label = importFileLabel(file);
+    const incomplete = file.processingMetadata?.embeddingStatus === "missing" || file.processingMetadata?.embeddingStatus === "partial";
 
     const row = (
       <button
@@ -169,48 +192,54 @@ export function FileList({
           })
         }
         className={cn(
-          "flex h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-left",
+          "flex min-h-11 w-full min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left",
           "transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:bg-[var(--color-project-surface-hover)] focus-visible:text-[var(--color-text-primary)]",
           selected
             ? "bg-[var(--color-project-surface-active)] text-[var(--color-text-primary)] font-semibold"
             : "text-[var(--color-text-secondary)] hover:bg-[var(--color-project-surface-hover)] hover:text-[var(--color-text-primary)]"
         )}
       >
-        {parsing ? (
-          <Spinner className="shrink-0 text-[var(--color-text-tertiary)]" />
-        ) : (
-          <Page width={14} height={14} strokeWidth={2} className="shrink-0 opacity-70" />
-        )}
-        <span className="shrink-0" aria-hidden>
-          <FileKindIcon
-            mimeType={file.mimeType}
-            originalName={file.originalName}
-            size={14}
-          />
+        <span className="mt-0.5 shrink-0 opacity-60" aria-hidden>
+          <FileKindIcon mimeType={file.mimeType} originalName={file.originalName} size={14} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-xs font-medium" title={file.originalName}>
-          {middleEllipsis(file.originalName)}
-        </span>
-        {parsing && (
-          <span className="max-w-[3.25rem] shrink-0 truncate text-xs text-[var(--color-text-tertiary)]">
-            解析中
+        <span className="block min-w-0 flex-1">
+          <Filename name={file.originalName} />
+          <span className="mt-1 block text-[11px] font-normal leading-4 tabular-nums text-[var(--color-text-tertiary)]">
+            {fileInfo(file)}
           </span>
-        )}
-        {!parsing &&
-          (file.processingMetadata?.embeddingStatus === "missing" ||
-            file.processingMetadata?.embeddingStatus === "partial") && (
-            <span
-              className="max-w-[3.75rem] shrink-0 truncate text-xs text-[var(--color-text-tertiary)]"
-              title="该文件的向量索引不完整，检索精度可能受影响"
-            >
-              索引不完整
+          {file.status === "stored" && (
+            <span className="mt-1 block text-xs leading-relaxed text-[var(--color-text-secondary)]">
+              视频不参与资料检索，可在对话中添加视频附件。
             </span>
           )}
+          {failed && (
+            <span className="mt-1 block text-xs font-medium leading-relaxed text-[var(--color-error)] [overflow-wrap:anywhere]">
+              {typeof error === "string" && error ? error : "解析失败，请重试"}
+            </span>
+          )}
+          {pages?.total && (
+            <progress aria-label={`${file.originalName} 解析进度`} max={pages.total} value={pages.current}
+              className="mt-1.5 block h-1 w-full appearance-none overflow-hidden rounded-full bg-[var(--color-project-control)] [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-[var(--color-accent)] [&::-moz-progress-bar]:bg-[var(--color-accent)]" />
+          )}
+        </span>
+        {!failed && (
+          <span className="shrink-0 text-right text-[11px] font-normal leading-[18px] tabular-nums text-[var(--color-text-secondary)]"
+            title={incomplete ? "向量索引不完整，仍可读取已有内容" : undefined}>
+            {label}
+            {pages && (
+              <span className="mt-1 block leading-4">
+                <span className="inline-block" style={{ minWidth: `${String(pages.total ?? pages.current).length}ch` }}>{pages.current}</span>
+                {pages.total !== null && `/${pages.total}`} 页
+              </span>
+            )}
+          </span>
+        )}
       </button>
     );
 
     return (
-      <ContextMenu key={file.id}>
+      <div key={file.id} className="flex min-w-0 items-start gap-1">
+      <ContextMenu>
         <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
         <ContextMenuContent className="min-w-32">
           <ContextMenuItem
@@ -229,6 +258,7 @@ export function FileList({
           </ContextMenuItem>
           <ContextMenuItem
             className="justify-start text-left"
+            disabled={file.status === "stored" || file.status === "paused" || file.status === "parsing"}
             onSelect={() => onFileAction?.("reparse", file)}
           >
             <CubeScan strokeWidth={2} />
@@ -244,13 +274,31 @@ export function FileList({
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
+      {failed && onFileAction && (
+        <button type="button" aria-label={`重试 ${file.originalName}`}
+          onClick={() => onFileAction("reparse", file)}
+          className="min-h-11 min-w-11 shrink-0 rounded-md text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-project-surface-hover)] focus-visible:bg-[var(--color-accent-soft)] focus-visible:outline-none">
+          重试
+        </button>
+      )}
+      </div>
     );
   }
 
   return (
     <>
       <div className={cn("flex flex-col gap-1", className)}>
-        {groupedFiles(filteredFiles).map((group) => {
+        {projectId && Array.from(batches, ([batchId, batch]) => {
+          const visible = batch.filter(file => !searchQuery.trim() || file.originalName.toLowerCase().includes(searchQuery.trim().toLowerCase()));
+          if (!visible.length) return null;
+          return (
+            <section key={batchId} aria-label={`导入资料 ${batch[0].originalName}`} className="mb-4 min-w-0 pt-1">
+              <ImportControls projectId={projectId} batchId={batchId} files={batch} />
+              {visible.map(file => renderFile(file, indexById.get(file.id)!))}
+            </section>
+          );
+        })}
+        {groupedFiles(filteredFiles.filter(file => !file.importBatchId || !batches.has(file.importBatchId))).map((group) => {
           const open = isGroupOpen(group.category);
           const fileCount = group.files.length;
           return (
@@ -285,8 +333,8 @@ export function FileList({
                   <div className="flex flex-col gap-1">
                     {group.files.map((file, i) => {
                       const delay = open
-                        ? `${i * 35}ms`
-                        : `${(fileCount - 1 - i) * 30}ms`;
+                        ? `${Math.min(i, 6) * 25}ms`
+                        : `${Math.min(fileCount - 1 - i, 6) * 20}ms`;
                       return (
                         <div
                           key={file.id}
@@ -296,7 +344,7 @@ export function FileList({
                             open ? "opacity-100" : "opacity-0"
                           )}
                         >
-                          {renderFile(file, files.indexOf(file))}
+                          {renderFile(file, indexById.get(file.id)!)}
                         </div>
                       );
                     })}

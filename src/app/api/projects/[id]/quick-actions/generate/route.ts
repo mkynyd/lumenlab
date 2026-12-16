@@ -64,6 +64,7 @@ export async function POST(
   try {
     const apiKey = (await getTextCompletionAccess(session.user.id)).apiKey;
     const output = await createTextMessage(apiKey, {
+      usageScope: { userId: session.user.id, projectId },
       model: modelForTask("background"),
       temperature: 0.2,
       maxTokens: 1000,

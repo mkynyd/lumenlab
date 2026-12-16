@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { MessageBubble } from "./message-bubble";
 import type { AssistantProcessTrace } from "@/lib/agent/assistant-process";
 
+vi.mock("thinking-orbs", () => import("@/test/thinking-orbs"));
+
 const copyText = vi.hoisted(() => vi.fn<(content: string) => Promise<void>>().mockResolvedValue(undefined));
 vi.mock("@/lib/browser/copy-text", () => ({ copyText }));
 
@@ -71,6 +73,8 @@ describe("MessageBubble 思考过程渲染", () => {
 
     expect(document.querySelector(".assistant-process")).toBeNull();
     expect(screen.getAllByText("等待模型响应")).toHaveLength(1);
+    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "working");
+    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("aria-hidden", "true");
     expect(screen.queryByText("正在准备")).toBeNull();
   });
 

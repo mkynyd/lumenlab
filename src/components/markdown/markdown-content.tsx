@@ -12,6 +12,8 @@ import type { Element, Root, RootContent } from "hast";
 import { MermaidBlock } from "@/components/chat/mermaid-block";
 import { LumenFlowDiagram } from "@/components/markdown/lumenflow-diagram";
 import { cn } from "@/lib/utils";
+import { rehypeTableCitations } from "./rehype-table-citations";
+import type { TableLink } from "@/lib/files/table-citation";
 import { CodeBlock } from "@/components/markdown/code-block";
 
 interface MarkdownContentProps {
@@ -21,6 +23,7 @@ interface MarkdownContentProps {
   imageLoading?: "eager" | "lazy";
   className?: string;
   intelligentUISlots?: boolean;
+  tableCitations?: TableLink[];
 }
 
 // remark-gfm 生成的脚注 id/href 已带 user-content- 前缀；defaultSchema 的
@@ -109,6 +112,7 @@ function MarkdownContentImpl({
   imageLoading = "lazy",
   className,
   intelligentUISlots = false,
+  tableCitations,
 }: MarkdownContentProps) {
   // useId 含 ":"，去掉后作为实例级脚注前缀
   const footnotePrefix = `fn${useId().replace(/:/g, "")}-`;
@@ -163,6 +167,7 @@ function MarkdownContentImpl({
           rehypeRaw,
           [rehypeSanitize, sanitizeSchema],
           rehypeScopeFootnoteIds(footnotePrefix),
+          ...(tableCitations?.length ? [rehypeTableCitations(tableCitations)] : []),
           // KaTeX 走宽松模式:遇到中英混排等 strict 警告时只在控制台 warn,
           // 不抛错、不影响 markdown 渲染,让前端始终拿到可读内容。
           // htmlAndMathml 同时输出视觉 HTML 与语义 MathML,

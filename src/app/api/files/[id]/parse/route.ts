@@ -24,6 +24,9 @@ export async function POST(
   if (!file) {
     return NextResponse.json({ error: "文件不存在" }, { status: 404 });
   }
+  if (file.mimeType.startsWith("video/")) {
+    return NextResponse.json({ error: "项目仅保存视频原件。请在对话中添加视频附件。" }, { status: 400 });
+  }
   // Standalone attachments remain direct media. Project images can retry OCR.
   if (!file.projectId && file.mimeType.startsWith("image/")) {
     return NextResponse.json({
@@ -47,6 +50,7 @@ export async function POST(
       file: {
         id: file.id,
         status: result.status,
+        retained: result.status !== "failed" && typeof metadata.parseError === "string",
         hasTextContent: result.hasTextContent,
         parser: typeof metadata.parser === "string" ? metadata.parser : null,
         truncated:
@@ -55,9 +59,7 @@ export async function POST(
             : false,
       },
     });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "文件解析失败，请稍后重试";
-    return NextResponse.json({ error: message }, { status: 502 });
+  } catch {
+    return NextResponse.json({ error: "文件解析失败，请稍后重试" }, { status: 502 });
   }
 }

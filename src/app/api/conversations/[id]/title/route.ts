@@ -112,6 +112,7 @@ export async function POST(
     for (let attempt = 0; attempt < 2 && !generatedTitle; attempt += 1) {
       try {
         const output = await createTextMessage(apiKey, {
+          usageScope: { userId: session.user.id, conversationId: id },
           model: modelForTask("title"),
           maxTokens: 48,
           temperature: 0.1,

@@ -21,6 +21,7 @@ describe("verifySyncSignature", () => {
       .update(`${timestamp}.${nonce}.${body}`)
       .digest("hex");
 
+    expect(verifySyncSignature({ body, timestamp, nonce, signature: signature + "xx", secret })).toBe(false);
     expect(
       verifySyncSignature({ body, timestamp, nonce, signature, secret })
     ).toBe(true);

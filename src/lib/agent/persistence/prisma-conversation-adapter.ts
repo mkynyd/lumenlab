@@ -6,6 +6,10 @@ import type {
   ConversationState,
 } from "./conversation-persistence";
 
+export class StaleCompressionError extends Error {
+  constructor() { super("历史已更新，请重新检查对话"); }
+}
+
 export class PrismaConversationAdapter implements ConversationPersistence {
   findOwnedConversation(input: {
     conversationId: string;
@@ -150,6 +154,7 @@ export class PrismaConversationAdapter implements ConversationPersistence {
         id: true,
         role: true,
         content: true,
+        subtype: true,
         attachments: {
           where: { status: "bound", mimeType: { startsWith: "image/" } },
           orderBy: { position: "asc" },
@@ -184,17 +189,31 @@ export class PrismaConversationAdapter implements ConversationPersistence {
     conversationId: string;
     content: string;
     compressedCount: number;
+    messageIds: string[];
   }) {
-    return prisma.message.create({
-      data: {
-        conversationId: input.conversationId,
-        role: "system",
-        content: input.content,
-        subtype: "context-summary",
-        metadata: {
-          compressedCount: input.compressedCount,
-        } as Prisma.InputJsonValue,
-      },
+    if (!input.messageIds.length || !input.content.trim()) throw new StaleCompressionError();
+    return prisma.$transaction(async tx => {
+      // Checking the number of changed rows makes two overlapping summaries
+      // mutually exclusive. Never replace the original UI or attachment metadata.
+      const replaced = await tx.message.updateMany({
+        where: {
+          conversationId: input.conversationId, id: { in: input.messageIds },
+          ...excludingSubtype("compressed-replaced"),
+          AND: [{ OR: [
+            { role: { in: ["user", "assistant"] } },
+            { role: "system", subtype: "context-summary" },
+          ] }],
+        },
+        data: { subtype: "compressed-replaced" },
+      });
+      if (replaced.count !== input.messageIds.length) throw new StaleCompressionError();
+      return tx.message.create({
+        data: {
+          conversationId: input.conversationId, role: "system", content: input.content,
+          subtype: "context-summary", metadata: { compressedCount: input.compressedCount },
+        },
+        select: { id: true },
+      });
     });
   }
 
@@ -212,29 +231,6 @@ export class PrismaConversationAdapter implements ConversationPersistence {
         ...(input.metadata ? { metadata: input.metadata as Prisma.InputJsonValue } : {}),
       },
       select: { id: true },
-    });
-  }
-
-  async markMessagesCompressed(input: {
-    conversationId: string;
-    messageIds: string[];
-    replacedBySummaryId: string;
-  }) {
-    if (input.messageIds.length === 0) return;
-    await prisma.message.updateMany({
-      where: {
-        conversationId: input.conversationId,
-        id: { in: input.messageIds },
-        // 摘要消息本身不可再被标记;普通消息(subtype IS NULL)必须保留在候选内。
-        ...excludingSubtype("context-summary"),
-      },
-      data: {
-        subtype: "compressed-replaced",
-        metadata: {
-          replacedBySummaryId: input.replacedBySummaryId,
-          replacedAt: new Date().toISOString(),
-        } as Prisma.InputJsonValue,
-      },
     });
   }
 

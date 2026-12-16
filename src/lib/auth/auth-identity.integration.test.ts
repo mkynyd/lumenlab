@@ -86,11 +86,11 @@ describe("AuthIdentity database contracts", () => {
   beforeAll(async () => {
     await prisma.$queryRaw`SELECT 1`;
     // CI 的空库只跑迁移，没有本地种子里的默认凭证配置；注册契约测试需要
-    // 一个 active deepseek 凭证的 profile。本地已有种子时直接复用。
+    // 一个 active bailian 凭证的 profile。本地已有种子时直接复用。
     const existing = await prisma.credentialProfile.findFirst({
       where: {
         status: "active",
-        credentials: { some: { provider: "deepseek", status: "active" } },
+        credentials: { some: { provider: "bailian", status: "active" } },
       },
       select: { id: true },
     });
@@ -103,7 +103,7 @@ describe("AuthIdentity database contracts", () => {
           credentials: {
             create: {
               externalId: `ci-credential-${randomUUID()}`,
-              provider: "deepseek",
+              provider: "bailian",
               encryptedKey: "ci-integration-placeholder",
               keyPrefix: "ci",
               status: "active",
@@ -362,11 +362,11 @@ describe("VerificationChallenge expand compatibility", () => {
   beforeAll(async () => {
     await prisma.$queryRaw`SELECT 1`;
     // CI 的空库只跑迁移，没有本地种子里的默认凭证配置；注册契约测试需要
-    // 一个 active deepseek 凭证的 profile。本地已有种子时直接复用。
+    // 一个 active bailian 凭证的 profile。本地已有种子时直接复用。
     const existing = await prisma.credentialProfile.findFirst({
       where: {
         status: "active",
-        credentials: { some: { provider: "deepseek", status: "active" } },
+        credentials: { some: { provider: "bailian", status: "active" } },
       },
       select: { id: true },
     });
@@ -379,7 +379,7 @@ describe("VerificationChallenge expand compatibility", () => {
           credentials: {
             create: {
               externalId: `ci-credential-${randomUUID()}`,
-              provider: "deepseek",
+              provider: "bailian",
               encryptedKey: "ci-integration-placeholder",
               keyPrefix: "ci",
               status: "active",

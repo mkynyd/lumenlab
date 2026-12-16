@@ -5,6 +5,7 @@ import { ArrowDown, List } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { BranchDialog } from "./branch-dialog";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import type { ChatUIStream } from "@/lib/chat/intelligent-ui/client-state";
 import type { ChatMessage } from "@/lib/hooks/use-chat";
@@ -31,12 +32,14 @@ export function splitStreamingMessage(messages: ChatMessage[]) {
 
 const Bubble = memo(function Bubble({
   message,
+  onBranch,
   onSaveArtifact,
   onSkillFollowUp,
   intelligentUIStream,
   onIntelligentDraft,
 }: {
   message: ChatMessage;
+  onBranch?: (messageId: string, trigger: HTMLElement) => void;
   onSaveArtifact?: SaveArtifact;
   onSkillFollowUp?: SkillFollowUp;
   intelligentUIStream?: ChatUIStream;
@@ -45,6 +48,7 @@ const Bubble = memo(function Bubble({
   return (
     <MessageBubble
       id={message.id}
+      onBranch={message.role === "assistant" ? onBranch : undefined}
       role={message.role}
       content={message.content}
       reasoningContent={message.reasoningContent}
@@ -78,6 +82,7 @@ const AT_BOTTOM_THRESHOLD = 64;
 const FOLLOW_BOTTOM_THRESHOLD = 4;
 
 export function VirtualMessageList({
+  conversationId,
   messages,
   onSaveArtifact,
   onSkillFollowUp,
@@ -86,6 +91,7 @@ export function VirtualMessageList({
   floatingNavInset = false,
 }: {
   messages: ChatMessage[];
+  conversationId?: string;
   onSaveArtifact?: SaveArtifact;
   onSkillFollowUp?: SkillFollowUp;
   intelligentUIStream?: ChatUIStream;
@@ -95,6 +101,8 @@ export function VirtualMessageList({
 }) {
   const parentRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const [point, setPoint] = useState<{ messageId: string; trigger: HTMLElement }>();
+  const openBranch = useCallback((messageId: string, trigger: HTMLElement) => setPoint({ messageId, trigger }), []);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const jumpTarget = useRef<number | null>(null);
   const questions = floatingNavInset ? messages.filter((message) => message.role === "user") : [];
@@ -194,6 +202,10 @@ export function VirtualMessageList({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {point && conversationId && onIntelligentDraft && messages.some(item => item.id === point.messageId) && (
+        <BranchDialog {...point} key={point.messageId} conversationId={conversationId}
+          onClose={() => setPoint(undefined)} onDraft={onIntelligentDraft} />
+      )}
       {questions.length > 1 && (
         <DropdownMenu modal={false} open={outlineOpen} onOpenChange={setOutlineOpen}>
           <DropdownMenuTrigger asChild>
@@ -254,6 +266,7 @@ export function VirtualMessageList({
               <Bubble
                 key={message.id}
                 message={message}
+                onBranch={conversationId && onIntelligentDraft ? openBranch : undefined}
                 onSaveArtifact={onSaveArtifact}
                 onSkillFollowUp={onSkillFollowUp}
                 intelligentUIStream={intelligentUIStream}

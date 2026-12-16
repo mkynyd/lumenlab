@@ -72,7 +72,7 @@ export function useUpdateResearchWorkspace(id: string) {
 export function useCreateResearchRun(workspaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { question: string; budgetProfile?: "quick" | "deep" | "comprehensive"; commanderModel?: string }) => (await fetchJson<{ run: unknown }>(`/api/research/workspaces/${workspaceId}/runs`, { method: "POST", body: JSON.stringify(input) })).run,
+    mutationFn: async (input: { requestId?: string; question: string; budgetProfile?: "quick" | "deep" | "comprehensive"; commanderModel?: string }) => (await fetchJson<{ run: unknown }>(`/api/research/workspaces/${workspaceId}/runs`, { method: "POST", body: JSON.stringify(input) })).run,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.research.workspace(workspaceId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.research.workspaces });

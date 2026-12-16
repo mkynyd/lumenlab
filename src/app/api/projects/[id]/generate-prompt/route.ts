@@ -61,8 +61,8 @@ export async function POST(
 
   try {
     const [generatedPrompt, generatedActions] = await Promise.all([
-      generateProjectPrompt(userInput, mode, apiKey),
-      generateQuickActions(userInput, mode, apiKey),
+      generateProjectPrompt(userInput, mode, apiKey, { userId: session.user.id, projectId }),
+      generateQuickActions(userInput, mode, apiKey, { userId: session.user.id, projectId }),
     ]);
     const systemPrompt = generatedPrompt.trim() || fallbackProjectPrompt(userInput, mode);
     const quickActions = generatedActions.length > 0

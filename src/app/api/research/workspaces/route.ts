@@ -8,6 +8,7 @@ import {
 import { researchErrorResponse } from "@/lib/research/http";
 
 const createSchema = z.object({
+  requestId: z.string().uuid().optional(),
   name: z.string().trim().min(1).max(160),
   description: z.string().trim().max(2_000).nullable().optional(),
   projectId: z.string().trim().min(1).nullable().optional(),

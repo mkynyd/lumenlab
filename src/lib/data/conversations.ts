@@ -95,7 +95,7 @@ export const getConversation = cache(async (id: string, userId: string) => {
     select: {
       id: true,
       model: true,
-      messages: { orderBy: { createdAt: "asc" }, select: chatMessageSelect(userId) },
+      messages: { where: { role: { in: ["user", "assistant"] } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: chatMessageSelect(userId) },
     },
   });
   return conversation ? { ...conversation, messages: conversation.messages.map(toChatMessage) } : null;

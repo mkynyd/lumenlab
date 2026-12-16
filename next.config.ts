@@ -48,8 +48,15 @@ const nextConfig: NextConfig = {
     "fonteditor-core",
     "tencentcloud-sdk-nodejs-ses",
   ],
-  // PDF.js loads its Node worker dynamically relative to the package. Bundling
-  // relocates that import to a Next chunk; tracing alone also misses the worker.
+  // The release receives its private environment and mutable state separately.
+  outputFileTracingExcludes: {
+    "/*": [
+      "./.env*", "./.git/**/*", "./.worktrees/**/*", "./.codegraph/**/*",
+      "./.playwright*/**/*", "./.lumenlab/**/*", "./uploads/**/*", "./output/**/*",
+      "./reports/**/*", "./.mcp.json", "./REPOSITORY_INDEX.md",
+    ],
+  },
+  // PDF.js loads its Node worker dynamically. Tracing alone misses it.
   outputFileTracingIncludes: {
     "/*": [
       "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
@@ -57,6 +64,8 @@ const nextConfig: NextConfig = {
       "./node_modules/@img/sharp-libvips-*/lib/**/*",
       "./node_modules/mermaid/dist/mermaid.min.js",
       "./assets/export/**/*",
+      "./docs/LumenLabDocs/**/*",
+      "./legal/**/*",
     ],
     "/api/study/**": ["./node_modules/pdfjs-dist/wasm/**/*"],
   },

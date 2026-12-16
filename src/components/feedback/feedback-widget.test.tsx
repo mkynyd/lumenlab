@@ -4,7 +4,6 @@ import { FeedbackWidget } from "@/components/feedback/feedback-widget";
 
 describe("FeedbackWidget", () => {
   beforeEach(() => {
-    localStorage.clear();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 201 }));
   });
 

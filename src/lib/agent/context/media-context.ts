@@ -1,12 +1,14 @@
 /**
  * 项目图片 → 最终多模态模型上下文（任务 05.3—05.5，08.2 统一引用合同）。
  *
- * 全部活跃模型都能看图：项目图片不再经过独立 OCR/摘要，而是把原图作为
+ * 全部活跃模型都能看图。问答时不以索引转写代替原图，直接把原图作为
  * input_image 附件交给用户所选模型。媒体引用合同见 `media-ref.ts`：
  * 平台资源 ID + 版本定位（contentHash/fingerprint）+ mimeType + 对象位置 +
  * 原始顺序；字节读取与数量/字节预算由共享 loader 统一执行，项目图片与
  * 消息附件（任务 08）共用同一条输入组装路径。
  */
+import { mentionsFile, namedFileCount } from "@/lib/files/named-file";
+import { READABLE_STATUSES } from "@/lib/files/import-status";
 import type { AgentSource } from "@/lib/agent/sources";
 import { prisma } from "@/lib/db";
 import type { ServerFileAttachment } from "@/lib/chat/router";
@@ -38,6 +40,8 @@ export interface ProjectMediaContext {
   attachments: ServerFileAttachment[];
   /** 进入提示词的覆盖范围说明（哪些图片被携带/哪些被截断）。 */
   coverageNote: string | null;
+  // Only set when a unique exact filename was requested and actually loaded.
+  namedImage?: string;
 }
 
 function extensionKeywords(name: string): string[] {
@@ -51,7 +55,7 @@ function extensionKeywords(name: string): string[] {
 function promptMentionsAsset(prompt: string, assetName: string): boolean {
   const lowered = prompt.toLowerCase();
   return extensionKeywords(assetName).some(
-    (token) => token.length >= 2 && lowered.includes(token)
+    (token) => !/^\d+$/.test(token) && lowered.includes(token)
   );
 }
 
@@ -135,6 +139,7 @@ export async function resolveProjectMediaContext(input: {
         userId: input.userId,
         projectId: input.projectId,
         mimeType: { startsWith: "image/" },
+        status: { in: READABLE_STATUSES },
       },
       select: {
         id: true,
@@ -172,7 +177,7 @@ export async function resolveProjectMediaContext(input: {
       projectId: input.projectId,
       userId: input.userId,
       mimeType: { startsWith: "image/" },
-      status: { in: ["parsed", "partial", "uploaded"] },
+      status: { in: READABLE_STATUSES },
     },
     select: {
       id: true,
@@ -187,18 +192,33 @@ export async function resolveProjectMediaContext(input: {
     return { attachments: [], sources: [], coverageNote: null };
   }
 
-  let candidates = projectImages;
+  const prompt = input.prompt.normalize("NFC").toLowerCase();
+  const exact = input.wholeCorpus ? [] : projectImages.filter(asset => mentionsFile(prompt, asset.originalName));
+  const namesRequested = namedFileCount(prompt, "image");
   const autoMode = true;
-  if (!input.wholeCorpus && projectImages.length > MAX_AUTO_PROJECT_IMAGES) {
-    const mentioned = projectImages.filter((asset) =>
-      promptMentionsAsset(input.prompt, asset.originalName)
-    );
-    candidates = mentioned.slice(0, MAX_AUTO_PROJECT_IMAGES);
-  } else if (projectImages.length > MAX_AUTO_PROJECT_IMAGES) {
-    candidates = projectImages.slice(0, MAX_AUTO_PROJECT_IMAGES);
+  let candidates = projectImages;
+  if (!input.wholeCorpus && namesRequested) {
+    // A misspelling must not silently replace a named file with another image.
+    if (exact.length !== namesRequested || new Set(exact.map(asset => asset.originalName.normalize("NFC").toLowerCase())).size !== exact.length) {
+      return {
+        attachments: [], sources: [],
+        coverageNote: "点名的原图尚未就绪、不在当前范围内或存在同名版本。请先明确选中原图，不能用其他图片代替。",
+      };
+    }
+    candidates = exact;
+  } else if (!input.wholeCorpus) {
+    const mentioned = projectImages.filter(asset => promptMentionsAsset(prompt, asset.originalName));
+    if (mentioned.length || projectImages.length > MAX_AUTO_PROJECT_IMAGES) candidates = mentioned;
   }
+  candidates = candidates.slice(0, MAX_AUTO_PROJECT_IMAGES);
 
   const { attachments, sources, missed } = await loadWithinBudget(candidates, input);
+  if (namesRequested === 1 && exact.length === 1 && attachments.length === 1) {
+    return {
+      attachments, sources, namedImage: exact[0].originalName,
+      coverageNote: "本轮仅附上提问中点名的项目原图。直接核对原图中的文字、箭头和位置关系。",
+    };
+  }
   const candidateIds = new Set(candidates.map(asset => asset.id));
   const missedNames = [
     ...missed,

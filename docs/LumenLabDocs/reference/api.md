@@ -125,7 +125,7 @@
 - 描述：切换当前用户绑定的注册码，用于更新所属密钥组或延长使用期限。
 - 认证：需登录。
 - 请求：`{ code }`
-- 响应：`{ success: true }`；注册码无效、停用、过期或次数用完返回 400。
+- 成功时返回 `{ success: true }`。重复当前绑定可返回 `unchanged: true`。无效或不可用的码返回 400，已撤销账户返回 403，状态竞争返回 409，超过频率返回 429。
 
 ---
 
@@ -151,8 +151,8 @@
 
 - 描述：对长对话进行上下文压缩，减少后续模型输入体积。
 - 认证：需登录。
-- 请求：`{ conversationId }`
-- 响应：压缩结果摘要。
+- 登录后提交 `{ conversationId, prompt? }`，压缩要求最多 1000 字。保留最近六轮。
+- 返回 `{ success, messageId, compressedCount, tokens, ratio }`。无早期轮次可处理时返回 `success: false`，旧历史已被替换时返回 409。
 
 ### `POST /api/chat/metrics/inp`
 
@@ -177,6 +177,15 @@
 - 认证：需登录，且只能访问自己的对话。
 - 响应：`{ conversation: { id, title, messages: [...], ... } }`
 
+### `GET /api/conversations/[id]/branches?messageId=…`
+
+登录后查看本人对话在指定完整回复处创建的分支。返回 `{ projectId, branches }`，分支的 `hasReply` 仅表示该分支已有自己的完整回复。
+
+### `POST /api/conversations/[id]/branches`
+
+- 提交 `{ messageId, requestId, title }`，请求标识使用 UUID。相同起点和同一标识重试返回相同分支。只继承截至该条的可见正文与引用。
+- 提交 `{ messageId, compare: [id1, id2] }` 可取 2 至 4 个同源分支各自从分叉后到最近完整回复的问答（每路至多 100 条，超长会明确标注节选），生成 `{ draft }`。接口不会发送消息或调用模型。起点或分支不可访问时返回 404。
+
 ### `DELETE /api/conversations/[id]`
 
 - 描述：删除对话及其消息。
@@ -189,16 +198,11 @@
 
 ### `GET /api/projects`
 
-- 描述：获取当前用户的项目列表。
-- 认证：需登录。
-- 响应：`[{ id, name, description, updatedAt, ... }]`
+登录后返回 `{ projects }`，只包含当前用户的项目。
 
 ### `POST /api/projects`
 
-- 描述：创建新项目。
-- 认证：需登录。
-- 请求：`{ name, description? }`
-- 响应：新创建的项目对象。
+登录后提交 `{ name, type, description?, defaultModel?, thinkingEnabled?, quickActions?, requestId? }`。首次返回 201 和 `{ project }`。研究附件使用可选的 UUID `requestId` 区分发起操作。同一用户重试相同请求返回 200 和 `{ project: { id }, replayed: true }`。创建研究区和研究运行时也可传 `requestId`，相同请求复用相同记录，不会再次派发规划任务。
 
 ### `GET /api/projects/[id]`
 
@@ -221,16 +225,17 @@
 
 ### `GET /api/projects/[id]/files`
 
-- 描述：获取项目下的文件列表。
-- 认证：需登录。
-- 响应：`[{ id, name, status, type, ... }]`
+登录后返回当前项目的 `{ files }`。传入 `?importId=…` 可按上传请求标识找回已保存的那一批，未找到时返回 404。
 
 ### `POST /api/projects/[id]/files`
 
-- 描述：向项目上传或关联文件。
-- 认证：需登录。
-- 请求：通常为 `multipart/form-data`。
-- 响应：上传后的文件对象。
+- 使用 `multipart/form-data` 传入有序的 `files`、`category` 和 `importId`。也可用 `Idempotency-Key` 请求头。重试须复用标识、顺序、分类与原文件。标识为 8 至 128 个英文字母、数字、短横线或下划线。新版本使用新标识。未传标识的旧客户端每次都会发起新导入。
+- 文件状态 `stored` 表示仅保留原件（如视频），`partial` 表示部分可读。两者可在资料库分别筛选。
+- 初次接收返回 201，重放返回 200。响应包含 `importBatchId`、`files`、`errors`、`summary`。接收数不代表已解析份数。部分失败可按 `errors[].index` 定位，全部拒绝时返回 400。复用标识但内容不同返回 409。
+
+### `POST /api/projects/[id]/files/imports/[batchId]`
+
+登录后提交 `{ action: "stop" }` 或 `{ action: "resume" }`。批次号使用上传返回的 `importBatchId`。接口返回当前 `{ files }`，遇到 `stopping` 继续查询文件列表，直至当前解析已提交或加入暂停队列。停止尚未确认时继续请求返回 409。批次不属于该项目和用户时返回 404。
 
 ### `GET /api/projects/[id]/artifacts`
 
@@ -270,16 +275,15 @@
 
 ### `GET /api/files/[id]`
 
-- 描述：获取文件元数据。
-- 认证：需登录，且文件需属于当前用户。
-- 响应：`{ id, name, status, type, projectId, ... }`
+仅文件所有者可读，返回 `{ file }`，其中含原始正文的 `baseVersion`。需要增强内容时可传 `?include=enhanced`。
 
 ### `PATCH /api/files/[id]`
 
-- 描述：更新文件元数据，例如重命名或修改状态。
-- 认证：需登录。
-- 请求：`{ name?, status?, ... }`
-- 响应：更新后的文件对象。
+提交 `{ category?, textContent?, baseVersion? }`。修订正文时带上上次读取的 `baseVersion`，避免覆盖其他更改。版本冲突返回 409，客户端保留草稿。
+
+### `GET /api/files/[id]/evidence?cell=…`
+
+使用回复中的表格单元格引用核对当前解析版本，返回行、列、单位、物理页和同表数据。未登录返回 401，格式错误返回 400，已过期或无权访问的引用返回 404。
 
 ### `DELETE /api/files/[id]`
 
@@ -289,9 +293,7 @@
 
 ### `POST /api/files/[id]/parse`
 
-- 描述：触发文件解析，支持 PDF / Office / WPS / iWork / 图片 / 文本 / 代码等格式。项目 PDF（上限 200 MB）和 Office/WPS/iWork 走 MinerU，无 MinerU 时 Office 回退本机 LibreOffice；文本和代码本地读取；图片标记 `direct-image`，在聊天时交给所选模型。解析同时建立 `DocumentParseRun` 与页/对象结构，供知识访问与证据引用。
-- 认证：需登录。
-- 响应：`{ id, status, parsedContent?, parseRun?: { id, parser, pageCount, objectCount, warnings } }`
+登录后重试自己的资料。项目 PDF 与其他资料均受 50 MB 单文件上限限制。返回 `{ file: { id, status, retained, hasTextContent, parser, truncated } }`。重新解析失败但原版本仍可用时，`retained` 为真。
 
 ### `GET /api/files/[id]/resources/[resourceId]`
 

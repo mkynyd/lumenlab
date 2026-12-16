@@ -1,7 +1,7 @@
 import { safeTextPrefix } from "@/lib/text-boundary";
 import type { auditReview, ReviewPage } from "./review-evidence";
 import { algebraReviewHints } from "./review-algebra";
-import { conditionReviewHints, conditionReviewPriority } from "./review-conditions";
+import { inspectConditions } from "./review-conditions";
 
 type Audit = ReturnType<typeof auditReview>;
 type Risk = { n: number; score: number; hints: string[] };
@@ -35,18 +35,80 @@ function boundaries(lines: string[], count: number) {
 function nearbyPages(lines: string[], n: number, audit: Audit) {
   for (const dir of [1, -1]) {
     for (let i = n; i > 0 && i <= lines.length && Math.abs(i - n) <= 55; i += dir) {
-      if (heading.test(lines[i - 1])) break;
+      const raw = lines[i - 1];
+      if (heading.test(raw) || (i !== n && (dir === 1 ? newItem.test(raw) : newItem.test(lines[i])))) break;
       const cited = audit.citedPages.get(i);
       if (cited) return cited;
-      if (/^\s*\|/.test(lines[n - 1])) break;
+      if (divider.test(lines[n - 1]) || divider.test(raw)) break;
     }
   }
   return [];
 }
 
+const divider = /^\s*(?:\||```|~~~|---|\*\*\*|(?:\*\*)?(?:出处|来源|参考资料|参考文献)\s*[:：])/;
+const newItem = /^\s*(?:[-+*]\s+|(?:\*\*)?(?:例题?|习题|练习|第)\s*[\d一二三四五六七八九十]|[（(]?\d{1,3}[.、)）]\s)/;
+
+/** Only look backwards in the same example. The heading may supply the
+ * theorem name, but never an equation borrowed from the preceding section. */
+export function reviewClaim(lines: string[], index: number, audit: Audit) {
+  const statement = reviewStatement(lines[index], audit);
+  const prior: string[] = [];
+  const context = { statement, prior };
+  if (divider.test(lines[index]) || newItem.test(statement) || audit.checkedQuotes) return context;
+  let size = 0;
+  for (let i = index - 1; i >= Math.max(0, index - 7) && prior.length < 4; i--) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    if (divider.test(raw) || audit.citedPages.has(i + 1) || (size += raw.length) > 1200) break;
+    prior.unshift(raw.replace(/^#{1,6}\s*/, ""));
+    if (newItem.test(raw) || heading.test(raw)) break;
+  }
+  return context;
+}
+
 function terms(text: string) {
-  const s = text.toLowerCase().replace(/\s/g, "");
-  return new Set([...s.matchAll(/(?=([\p{Script=Han}]{2}))|[a-z]{2,}|[0-9]+(?:-\d+)+/gu)].map(m => m[1] || m[0]));
+  const s = text.normalize("NFKC").toLowerCase().replace(/\s/g, "");
+  const words = new Set([...s.matchAll(/(?=([\p{Script=Han}]{2}))|[a-z]{2,}|\d+(?:[.-]\d+)+/gu)].map(m => m[1] || m[0]));
+  // Keep short mathematical relationships intact. Single variables by
+  // themselves are too common to distinguish pages from the same course.
+  for (const [expr] of s.matchAll(/[a-z0-9]{1,12}[=+*/−-][a-z0-9]{1,12}/g)) words.add(expr);
+  // Retrieval only. A renamed variable gives a useful page candidate,
+  // never a proof of equality. Preserve signs, operation order and constants.
+  const math = s.replace(/[−﹣]/g, "-").replace(/\\(?:cdot|times)|[·⋅×]/g, "*")
+    .replace(/_[{]?[a-z0-9]{1,5}[}]?/g, "");
+  for (const [chain] of math.matchAll(/[a-z](?:[+*/-](?:[a-z]|\d{1,5})){2,5}/g)) {
+    words.add("op:" + chain.replace(/[a-z]/g, "?"));
+  }
+  for (const match of math.matchAll(/(?:乘以?|放大|扩大)(\d{1,4})|(\d{1,4})(?:倍|\*?[a-zα-ω](?![a-z]))/gu)) {
+    words.add("factor:" + (match[1] ?? match[2]));
+  }
+  for (const [, noun, number] of math.matchAll(/([\p{Script=Han}]{2})(?:为|等于|保持|维持|取值|为常数|=)(\d{1,5})(?!\d)/gu)) {
+    words.add("quantity:" + noun + number);
+  }
+  if (/时移|延时|时延|平移|推迟/.test(s)) words.add("concept:shift");
+  if (/(?:[^。]{1,5}与|和)[^，。]{1,5}之和|[\p{Script=Han}]\+[\p{Script=Han}]/u.test(s)) words.add("concept:sum");
+  return words;
+}
+
+function similarity(keys: Set<string>, words: Set<string>) {
+  let score = 0;
+  for (const key of keys) if (words.has(key)) score += key.includes(":") ? 3 : 1;
+  return score;
+}
+
+// Quote a single continuous excerpt near the matched expression. Avoid
+// joining the prefix of a page to an unrelated result at the very bottom.
+function excerpt(text: string, width: number, keys: Set<string>) {
+  if (text.length <= width) return text;
+  let best = 0, rank = 0;
+  const step = Math.max(60, Math.floor(width / 2));
+  for (let offset = 0; offset < text.length; offset += step) {
+    const start = Math.min(offset, text.length - width);
+    const score = similarity(keys, terms(text.slice(start, start + width)));
+    if (score > rank) { rank = score; best = start; }
+    if (start + width === text.length) break;
+  }
+  return safeTextPrefix(text.slice(best).replace(/^[\uDC00-\uDFFF]/, ""), width);
 }
 
 /** Reread the most relevant of the explicitly cited pages, including broad ranges. */
@@ -54,24 +116,51 @@ export function focusedPages(lines: string[], targets: number[], audit: Audit, l
   const cache = new Map<ReviewPage, Set<string>>();
   const added = new Set<ReviewPage>();
   const ranked = targets.slice(0, 24).map(n => {
-    const keys = terms(lines[n - 1].slice(0, 1100));
-    return nearbyPages(lines, n, audit).map(p => {
-      const words = cache.get(p) ?? terms(p.text.slice(0, 1600));
+    const { statement, prior } = reviewClaim(lines, n - 1, audit);
+    const keys = terms(statement.slice(0, 1100));
+    const context = terms(prior.join(" ").slice(-480));
+    const rankedPages = nearbyPages(lines, n, audit).map(p => {
+      const words = cache.get(p) ?? terms(p.text);
       cache.set(p, words);
-      let score = 0;
-      for (const key of keys) if (words.has(key)) score++;
-      return { p, score };
+      const primary = similarity(keys, words);
+      const secondary = Math.min(4, similarity(context, words));
+      return { p, score: primary * 5 + secondary, keys, words };
     }).sort((a, b) => b.score - a.score);
+    // Similar chapter headings often crowd out the worked example.
+    // Preserve the best lexical match and reward new evidence after it.
+    // Bigrams straddling a particle ("的") are weak evidence for a new concept.
+    const missing = new Set([...keys].filter(key => !key.includes("的")));
+    const quoted = new Set<string>();
+    for (let i = 0; i < Math.min(3, rankedPages.length); i++) {
+      if (i > 0) {
+        let best = i, score = 0;
+        for (let j = i; j < rankedPages.length; j++) {
+          const page = rankedPages[j];
+          // A duplicated slide may have a different physical page number.
+          // Let a distinct page with relevant content take priority.
+          if (quoted.has(page.p.text)) continue;
+          const rank = page.score + 12 * similarity(missing, page.words);
+          if (rank > score) { score = rank; best = j; }
+        }
+        if (best !== i) rankedPages.splice(i, 0, rankedPages.splice(best, 1)[0]);
+      }
+      quoted.add(rankedPages[i].p.text);
+      for (const key of rankedPages[i].words) missing.delete(key);
+    }
+    return rankedPages;
   });
   let out = "";
-  for (let i = 0; i < 3; i++) for (const list of ranked) {
+  // Prefer three pages per claim, then spend spare room on tied or
+  // adjacent evidence. Repeating a citation must not consume the budget.
+  for (let i = 0; i < 6; i++) for (const list of ranked) {
+    if (i >= 3 && list[i]?.score !== list[2]?.score) continue;
     const p = list[i]?.p;
     if (!p || added.has(p)) continue;
     added.add(p);
     const label = "《" + safeTextPrefix(p.name.replace(/[\r\n]/g, " "), 150) + "》第" + p.page + "页\n";
     const width = Math.min(680, limit - out.length - label.length - 1);
     if (width < 80) return out;
-    out += label + safeTextPrefix(p.text, width) + "\n";
+    out += label + excerpt(p.text, width, list[i].keys) + "\n";
   }
   return out;
 }
@@ -125,6 +214,30 @@ export function reviewStatement(line: string, audit: Audit) {
   return line.trimStart().slice(1).split(/(?<!\\)\|/).slice(0, -4).join("|") || "";
 }
 
+// Compare linked formulas within a bounded block. Plain prose and quotation
+// tables keep their own claims. Shared hints are not proof of a wrong answer.
+export function reviewRisk(lines: string[], index: number, audit: Audit) {
+  const { statement, prior } = reviewClaim(lines, index, audit);
+  if (divider.test(lines[index]) || audit.checkedQuotes || !prior.length) {
+    const local = inspectConditions(statement);
+    const algebra = formula.test(statement) ? algebraReviewHints(statement) : [];
+    return { score: algebra.length ? 4 : local.priority, hints: [...algebra, ...local.hints] };
+  }
+  const prefix = prior.join(" ");
+  const joined = prefix + " " + statement;
+  const conditions = inspectConditions(joined, { prior: prefix, current: statement });
+  let algebra = formula.test(statement) ? algebraReviewHints(statement) : [];
+  if (!algebra.length && (statement.includes("=") || /^\s*(?:\$\$|\\\])\s*$/.test(statement))) {
+    const math = algebraReviewHints(joined);
+    if (math.length && !algebraReviewHints(prefix).includes(math[0])) {
+      algebra = math.map(hint => hint.replace("同一行定义", "相邻行定义"));
+    }
+  }
+  const hints = [...algebra, ...conditions.hints];
+  const score = algebra.length ? 4 : conditions.priority;
+  return { score, hints };
+}
+
 export function reviewWindows(lines: string[], audit: Audit, longReview: boolean) {
   const risks: Risk[] = [];
   let formulas = 0;
@@ -133,9 +246,8 @@ export function reviewWindows(lines: string[], audit: Audit, longReview: boolean
     if (line.length > 1100 || !line.trim() || heading.test(line)) return;
     const isFormula = formula.test(line);
     if (isFormula) formulas++;
-    const algebra = isFormula ? algebraReviewHints(line) : [];
-    const score = algebra.length ? 4 : conditionReviewPriority(line);
-    if (score) risks.push({ n: i + 1, score, hints: [...algebra, ...conditionReviewHints(line)] });
+    const { score, hints } = reviewRisk(lines, i, audit);
+    if (score) risks.push({ n: i + 1, score, hints });
   });
   const size = lines.reduce((sum, line) => sum + line.length, 0);
   const split = longReview && !audit.checkedQuotes && (formulas >= 12 || risks.length >= 12);

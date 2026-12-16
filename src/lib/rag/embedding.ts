@@ -6,7 +6,10 @@ import {
 } from "@/lib/cache/rag-query-embed-cache";
 import { resolveBailianEmbeddingEndpoint } from "@/lib/models/endpoints";
 
-export const EMBEDDING_MODEL = "qwen3-vl-embedding";
+import { BAILIAN_EMBEDDING_MODEL } from "@/lib/models/registry";
+import { runBackgroundRequest, type BackgroundScope } from "@/lib/models/background-usage";
+
+export const EMBEDDING_MODEL = BAILIAN_EMBEDDING_MODEL;
 export const EMBEDDING_DIM = 1024;
 const BATCH_SIZE = 10;
 const CHUNK_EMBED_CONCURRENCY = 5;
@@ -17,6 +20,8 @@ const LEGACY_EMBEDDING_ENDPOINT =
 
 interface EmbeddingResult {
   status_code: number;
+  request_id?: string;
+  usage?: { total_tokens?: number; input_tokens?: number };
   code?: string;
   message?: string;
   output?: {
@@ -36,33 +41,41 @@ interface EmbeddingApi {
   }): Promise<EmbeddingResult>;
 }
 
-function getApi(apiKey: string) {
+function getApi(apiKey: string, scope: BackgroundScope) {
   return {
     async createMultiModalEmbedding(options): Promise<EmbeddingResult> {
       const { model, input, ...parameters } = options;
-      const response = await fetch(
-        process.env.DASHSCOPE_EMBEDDING_ENDPOINT?.trim() ||
-          (process.env.BAILIAN_WORKSPACE_ID?.trim()
-            ? resolveBailianEmbeddingEndpoint()
-            : LEGACY_EMBEDDING_ENDPOINT),
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model,
-            input: { contents: input },
-            parameters,
-          }),
-          signal: AbortSignal.timeout(30_000),
-        }
-      );
-      const payload = (await response.json()) as Omit<EmbeddingResult, "status_code"> & {
-        status_code?: number;
-      };
-      return { ...payload, status_code: payload.status_code ?? response.status };
+      return runBackgroundRequest({
+        ...scope, model, provider: "bailian", providerModelId: model, callRole: "embedding",
+      }, async () => {
+        const response = await fetch(
+          process.env.DASHSCOPE_EMBEDDING_ENDPOINT?.trim() ||
+            (process.env.BAILIAN_WORKSPACE_ID?.trim()
+              ? resolveBailianEmbeddingEndpoint()
+              : LEGACY_EMBEDDING_ENDPOINT),
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model,
+              input: { contents: input },
+              parameters,
+            }),
+            signal: AbortSignal.timeout(30_000),
+          }
+        );
+        const payload = (await response.json()) as Omit<EmbeddingResult, "status_code"> & {
+          status_code?: number;
+        };
+        return { ...payload, status_code: payload.status_code ?? response.status };
+      }, result => ({
+        input: result.usage?.total_tokens ?? result.usage?.input_tokens,
+        requestId: result.request_id,
+        status: result.status_code === 200 && result.output?.embeddings ? "completed" : "failed",
+      }));
     },
   } satisfies EmbeddingApi;
 }
@@ -158,12 +171,13 @@ async function callMultiModalEmbedding(
 
 export async function embedTexts(
   texts: string[],
-  apiKey: string
+  apiKey: string,
+  scope: BackgroundScope
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
 
   const results: number[][] = [];
-  const api = getApi(apiKey);
+  const api = getApi(apiKey, scope);
 
   for (let i = 0; i < texts.length; i += BATCH_SIZE) {
     const batch = texts.slice(i, i + BATCH_SIZE);
@@ -178,11 +192,11 @@ export async function embedTexts(
   return results;
 }
 
-export async function embedQuery(query: string, apiKey: string): Promise<number[]> {
+export async function embedQuery(query: string, apiKey: string, scope: BackgroundScope): Promise<number[]> {
   const cached = await getQueryEmbeddingCache(query);
   if (cached) return cached;
 
-  const embeddings = await embedTexts([query], apiKey);
+  const embeddings = await embedTexts([query], apiKey, scope);
   const result = embeddings[0];
   await setQueryEmbeddingCache(query, result);
   return result;
@@ -246,7 +260,7 @@ export async function embedChunksForFile(options: {
 }): Promise<EmbedStats> {
   const fileAsset = await prisma.fileAsset.findUnique({
     where: { id: options.fileAssetId },
-    select: { textContent: true },
+    select: { textContent: true, userId: true, projectId: true },
   });
   if (!fileAsset?.textContent) return { total: 0, embedded: 0 };
 
@@ -274,7 +288,7 @@ export async function embedChunksForFile(options: {
 
   if (existingChunks.length === 0) return { total: 0, embedded: 0 };
 
-  const api = getApi(options.apiKey);
+  const api = getApi(options.apiKey, { userId: fileAsset.userId, projectId: fileAsset.projectId ?? undefined });
 
   async function persistEmbedding(chunkId: string, embedding: number[]) {
     const vector = `[${embedding.join(",")}]`;

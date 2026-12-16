@@ -6,6 +6,7 @@ import { getResearchWorkspace, createResearchRun, ResearchServiceError } from "@
 import { researchErrorResponse } from "@/lib/research/http";
 
 const createSchema = z.object({
+  requestId: z.string().uuid().optional(),
   question: z.string().trim().min(3).max(20_000),
   budgetProfile: z.enum(["quick", "deep", "comprehensive"]).optional(),
   commanderModel: z.enum(USER_SELECTABLE_CHAT_MODELS).optional(),

@@ -60,7 +60,23 @@ describe("registrationSnapshotSchema", () => {
     expect(registrationSnapshotSchema.parse(valid)).toEqual(valid);
   });
 
-  it("rejects zero redemption limits and profiles without DeepSeek", () => {
+  it("accepts Bailian by itself, rejects ambiguous identities and permits disabling the last credential", () => {
+    const profile = valid.credentialProfiles[0];
+    const credential = { ...profile.credentials[0], provider: "bailian" };
+    const next = { ...profile, credentials: [credential] };
+    const sync = (...credentialProfiles: Array<typeof next>) =>
+      registrationSnapshotSchema.safeParse({ ...valid, credentialProfiles }).success;
+    expect(sync(next)).toBe(true);
+    expect(sync({ ...next, credentials: [{ ...credential, status: "disabled" }] })).toBe(false);
+    expect(sync({ ...next, status: "disabled", credentials: [{ ...credential, status: "disabled" }] })).toBe(true);
+    expect(sync(next, { ...next, id: "another" })).toBe(false);
+    expect(sync(next, { ...next, credentials: [{ ...credential, id: "another" }] })).toBe(false);
+    expect(registrationSnapshotSchema.safeParse({
+      ...valid, registrationCodes: [...valid.registrationCodes, ...valid.registrationCodes],
+    }).success).toBe(false);
+  });
+
+  it("rejects zero redemption limits and active profiles without a supported chat credential", () => {
     expect(() =>
       registrationSnapshotSchema.parse({
         ...valid,

@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
-import { spawn } from "node:child_process";
 import JSZip from "jszip";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
@@ -168,6 +167,8 @@ export async function runCompileCommand(input: { cwd: string; command: CompileCo
   const output: string[] = [];
   const invocation = buildCompileInvocation(input);
   await new Promise<void>((resolve, reject) => {
+    // Resolve host TeX executables at runtime, outside the application trace.
+    const { spawn } = process.getBuiltinModule("node:child_process");
     const child = spawn(invocation.command, invocation.args, {
       cwd: input.cwd,
       shell: false,
@@ -275,11 +276,9 @@ async function materializeTemplateFiles(input: { cwd: string; manifest: ReturnTy
         }
       }
       const generatedClassPath = `${documentClass}.cls`;
-      const generatedClass = join(input.cwd, generatedClassPath);
+      const generatedClass = join(/* turbopackIgnore: true */ input.cwd, generatedClassPath);
       await access(generatedClass).catch(() => { throw new Error(`TEMPLATE_BOOTSTRAP_FAILED：未生成 ${generatedClassPath}`); });
-      const rootClass = join(input.cwd, generatedClassPath);
-      if (generatedClass !== rootClass) await writeFile(rootClass, await readFile(generatedClass));
-      files.push({ path: generatedClassPath, buffer: await readFile(rootClass) });
+      files.push({ path: generatedClassPath, buffer: await readFile(generatedClass) });
     } else {
       const dtx = files.find((file) => file.path.endsWith(`/${documentClass}.dtx`) || file.path === `${documentClass}.dtx` || file.buffer?.toString("utf8").match(new RegExp(`\\\\Provides(?:Expl)?Class\\s*\\{${documentClass}\\}`, "i")));
       if (dtx) {
@@ -298,10 +297,10 @@ async function materializeTemplateFiles(input: { cwd: string; manifest: ReturnTy
           }
         }
         const generatedClassPath = `${documentClass}.cls`;
-        const generatedClass = join(input.cwd, generatedClassPath);
+        const generatedClass = join(/* turbopackIgnore: true */ input.cwd, generatedClassPath);
         await access(generatedClass).catch(() => { throw new Error(`TEMPLATE_BOOTSTRAP_FAILED：未生成 ${generatedClassPath}`); });
         for (const outputFile of bootstrap.outputFiles) {
-          const generatedPath = join(input.cwd, outputFile);
+          const generatedPath = join(/* turbopackIgnore: true */ input.cwd, outputFile);
           await access(generatedPath).then(async () => files.push({ path: outputFile, buffer: await readFile(generatedPath) })).catch(() => undefined);
         }
       }

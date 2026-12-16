@@ -53,8 +53,8 @@ export async function convertWithLibreOffice(
   }
 
   const timeoutMs = input.timeoutMs ?? Number(process.env.ARTIFACT_BUILD_TIMEOUT_MS ?? 600_000);
-  await mkdir(join(input.outputDir, ".tmp"), { recursive: true });
-  const profile = `file://${join(input.outputDir, ".lo-profile")}`;
+  await mkdir(join(/* turbopackIgnore: true */ input.outputDir, ".tmp"), { recursive: true });
+  const profile = `file://${join(/* turbopackIgnore: true */ input.outputDir, ".lo-profile")}`;
   const result = await runProcess({
     command: soffice,
     args: [
@@ -79,7 +79,7 @@ export async function convertWithLibreOffice(
     `${basename(input.inputPath, extname(input.inputPath))}.${targetExtension(input.target)}`
   );
   const output = await exists(expected);
-  if (result.code !== 0 || !output || (await stat(expected)).size === 0) {
+  if (result.code !== 0 || !output || (await stat(/* turbopackIgnore: true */ expected)).size === 0) {
     return {
       ok: false,
       outputPath: null,
@@ -113,7 +113,7 @@ function extname(path: string): string {
 
 async function exists(path: string): Promise<boolean> {
   try {
-    await access(path);
+    await access(/* turbopackIgnore: true */ path);
     return true;
   } catch {
     return false;

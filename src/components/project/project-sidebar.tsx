@@ -59,7 +59,6 @@ import {
 } from "iconoir-react";
 import { ProjectDetailModal } from "@/components/project/project-detail-modal";
 import { RenameConversationDialog } from "@/components/chat/rename-conversation-dialog";
-import { useProjectFiles } from "@/lib/hooks/use-project-files";
 import { useProjectArtifacts } from "@/lib/hooks/use-artifacts";
 
 interface ProjectData {
@@ -120,8 +119,7 @@ export function ProjectSidebar({
   onShowVectorLibrary,
   className,
 }: ProjectSidebarProps) {
-  const filesQuery = useProjectFiles(project.id, project.files || []);
-  const files = filesQuery.data || project.files || [];
+  const files = project.files || [];
   const failedCount = files.filter((file) => file.status === "failed").length;
   const selectedCount = selectedFileIds.size;
   const allSelected = files.length > 0 && selectedCount === files.length;
@@ -209,7 +207,7 @@ export function ProjectSidebar({
       {sidebarTab === "files" && (
       <SidebarContent className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
         <SidebarGroup className="flex min-h-0 flex-1 flex-col px-0 py-1">
-          <div className="mb-2 flex items-center gap-1.5">
+          <div className="mb-2 flex shrink-0 items-center gap-1.5">
             <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-project-control)] px-2">
               <Search
                 width={13}
@@ -240,7 +238,7 @@ export function ProjectSidebar({
             <FileUpload
               projectId={project.id}
               onUploaded={onFileUploaded}
-              triggerClassName="h-8 w-8 rounded-[var(--radius-md)] border-0 bg-[var(--color-project-action)] text-[var(--color-project-action-contrast)] hover:bg-[var(--color-project-action-hover)] hover:text-[var(--color-project-action-contrast)] focus-visible:bg-[var(--color-project-action-hover)]"
+              triggerClassName="size-11 md:size-8 rounded-[var(--radius-md)] border-0 bg-[var(--color-project-action)] text-[var(--color-project-action-contrast)] hover:bg-[var(--color-project-action-hover)] hover:text-[var(--color-project-action-contrast)] focus-visible:bg-[var(--color-project-action-hover)]"
             />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -248,7 +246,7 @@ export function ProjectSidebar({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  className="h-8 w-8 rounded-[var(--radius-md)] text-[var(--color-text-tertiary)] hover:bg-[var(--color-interaction-hover)] hover:text-[var(--color-text-primary)] focus-visible:bg-[var(--color-interaction-hover)]"
+                  className="size-11 md:size-8 rounded-[var(--radius-md)] text-[var(--color-text-tertiary)] hover:bg-[var(--color-interaction-hover)] hover:text-[var(--color-text-primary)] focus-visible:bg-[var(--color-interaction-hover)]"
                   aria-label="更多资料操作"
                 >
                   <MoreHoriz strokeWidth={2} />
@@ -323,7 +321,7 @@ export function ProjectSidebar({
           </div>
           {selectedCount > 0 && (
             <p className="mb-1 px-1 text-[11px] text-[var(--color-text-tertiary)]">
-              已选 {selectedCount} 项作为上下文
+              已选 {selectedCount} 份
             </p>
           )}
           <AlertDialog open={batchDeleteOpen} onOpenChange={setBatchDeleteOpen}>
@@ -348,8 +346,9 @@ export function ProjectSidebar({
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
-          <ScrollArea className="h-full min-h-0 w-full overflow-x-hidden">
+          <ScrollArea className="min-h-0 w-full flex-1 overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block">
             <FileList
+              projectId={project.id}
               files={files}
               selectedIds={selectedFileIds}
               onToggle={onFileToggle}

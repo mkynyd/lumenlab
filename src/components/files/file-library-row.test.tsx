@@ -63,6 +63,16 @@ describe("FileLibraryRow", () => {
     expect(screen.queryByText("有警告")).not.toBeInTheDocument();
   });
 
+  it("重新解析失败时保留原件入口，并能单独重试", async () => {
+    const file = makeFile({ parseError: "重新解析失败，已保留上次内容。" });
+    const actions = renderRow(file);
+    expect(screen.getByText(/已保留上次内容/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: file.originalName }));
+    expect(actions.onPreview).toHaveBeenCalledWith(file);
+    await userEvent.click(screen.getByRole("button", { name: "重试 " + file.originalName }));
+    expect(actions.onReparse).toHaveBeenCalledWith(file);
+  });
+
   it("解析中与已解析区分开", () => {
     renderRow(makeFile({ status: "parsing" }));
 

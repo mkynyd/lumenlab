@@ -54,6 +54,8 @@ export function useFileLibrary(filters: FileLibraryFilters) {
         `/api/files?${buildSearch(filters, pageParam)}`
       ),
     initialPageParam: null as string | null,
+    refetchInterval: query => query.state.data?.pages.some(page =>
+      page.files.some(file => file.status === "parsing")) ? 4000 : false,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
 }
@@ -63,10 +65,10 @@ export function useReparseLibraryFile() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (fileId: string) =>
-      fetchJson<{ success: boolean }>(`/api/files/${fileId}/parse`, {
+      fetchJson<{ file: { status: string } }>(`/api/files/${fileId}/parse`, {
         method: "POST",
       }),
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["files"] });
       queryClient.invalidateQueries({ queryKey: ["projects"] });
     },

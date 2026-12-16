@@ -38,6 +38,34 @@ beforeEach(() => {
 });
 
 describe("resolveProjectMediaContext", () => {
+  it("only loads the uniquely named diagram, even in small projects", async () => {
+    const request = {
+      userId: "u", projectId: "p", selectedFiles: [], includeProjectImages: true, wholeCorpus: false,
+      prompt: "请解 01-直流电路.PNG，方向是什么？",
+    };
+    vi.mocked(prisma.fileAsset.findMany).mockResolvedValue([
+      asset("b", "02-三相电路.png"), asset("a", "01-直流电路.png"),
+    ] as never);
+    const result = await resolveProjectMediaContext(request);
+    expect(result.namedImage).toBe("01-直流电路.png");
+    expect(result.sources.map(s => s.fileId)).toEqual(["a"]);
+    const missing = await resolveProjectMediaContext({ ...request, prompt: "求 03-直流电路.png 中的电流" });
+    expect(missing.attachments).toEqual([]);
+    expect(missing.namedImage).toBeUndefined();
+    vi.mocked(prisma.fileAsset.findMany).mockResolvedValue([asset("a", "1.png")] as never);
+    for (const name of ["11.png", "backup-1.png", "作业1.png", "1.png 和 2.png"]) {
+      const miss = await resolveProjectMediaContext({ ...request, prompt: `求 ${name} 中电流` });
+      expect(miss.namedImage).toBeUndefined();
+      expect(miss.attachments).toEqual([]);
+      expect(miss.coverageNote).toContain("不能用其他图片代替");
+    }
+    expect((await resolveProjectMediaContext({ ...request, prompt: "请看「1.PNG」" })).namedImage).toBe("1.png");
+    vi.mocked(prisma.fileAsset.findMany).mockResolvedValue([
+      asset("a", "01-直流电路.png"), asset("b", "01-直流电路.png"),
+    ] as never);
+    expect((await resolveProjectMediaContext(request)).namedImage).toBeUndefined();
+  });
+
   it("无条件携带选中的项目图片（归属校验条件随查询下发）", async () => {
     vi.mocked(prisma.fileAsset.findMany).mockResolvedValue([
       asset("f1", "函数图像.png"),

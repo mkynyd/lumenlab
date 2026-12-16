@@ -110,6 +110,22 @@ describe("useChat conversation URL sync", () => {
     expect(ids).toEqual([selectedFileIds, selectedFileIds]);
   });
 
+  it("runs the documented /compact command without creating a chat turn or uploading attachments", async () => {
+    const compact = vi.fn<typeof fetch>(async () => Response.json({ success: true, compressedCount: 4 }));
+    vi.stubGlobal("fetch", vi.fn((url, init) => url === "/api/chat/models"
+      ? Promise.resolve(Response.json({ models: ["deepseek-flash"] })) : compact(url, init)));
+    const accepted = vi.fn();
+    const { result } = renderHook(() => useChat({ initialConversationId: "c" }), { wrapper: createWrapper() });
+    await act(async () => { await result.current.sendMessage({ content: "/compact 保留上次失败原因", onAccepted: accepted }); });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(compact).toHaveBeenCalledWith("/api/chat/compact", expect.objectContaining({
+      body: JSON.stringify({ conversationId: "c", prompt: "保留上次失败原因" }),
+    }));
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.contextBudget).toMatchObject({ status: "manual", message: expect.stringContaining("4 条") });
+    expect(accepted).toHaveBeenCalledOnce();
+  });
+
   it("acknowledges acceptance before the response stream completes and never serializes the callback", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     let requestBody = "";

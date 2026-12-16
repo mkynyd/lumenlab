@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { discoverEffectiveSkills, discoverManaged } from "./layers";
+import { bundledSkillsDirectory, discoverEffectiveSkills, discoverManaged } from "./layers";
 
 const roots: string[] = [];
 const oldManaged = process.env.LUMENLAB_MANAGED_SKILLS_DIR;
@@ -36,6 +36,15 @@ afterEach(() => {
 });
 
 describe("Skill source layers", () => {
+  it("prefers the standalone catalogue to a stale shared directory without changing development discovery", () => {
+    const base = root("release");
+    const bundled = path.join(base, ".next", "bundled-skills");
+    expect(bundledSkillsDirectory(base)).toBe(path.join(base, ".lumenlab", "skills"));
+    fs.mkdirSync(bundled, { recursive: true });
+    fs.writeFileSync(path.join(bundled, "INDEX.md"), "# Release skills");
+    expect(bundledSkillsDirectory(base)).toBe(bundled);
+  });
+
   it("applies project > user > managed > bundled and exposes every override", async () => {
     const managed = root("managed");
     const user = root("user");

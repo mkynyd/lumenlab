@@ -7,7 +7,7 @@ type ContextBudgetState = {
   status: "warn" | "compress" | "overflow";
   tokens: number;
   ratio: number;
-};
+} | { status: "manual"; message: string };
 
 type ContextBudgetWarningProps = {
   contextBudget: ContextBudgetState | null;
@@ -18,6 +18,13 @@ export function ContextBudgetWarning({
 }: ContextBudgetWarningProps) {
   if (!contextBudget) return null;
 
+  if (contextBudget.status === "manual") {
+    return (
+      <p role="status" className="mx-auto w-full max-w-[48rem] px-4 py-2 text-xs text-[var(--color-text-secondary)]">
+        {contextBudget.message}
+      </p>
+    );
+  }
   const percent = Math.round(contextBudget.ratio * 100);
 
   if (contextBudget.status === "overflow") {
@@ -31,7 +38,7 @@ export function ContextBudgetWarning({
         <AlertOctagon size={14} strokeWidth={2} className="shrink-0" />
         <span className="flex-1">
           上下文已超出上限（{percent}% / {contextBudget.tokens.toLocaleString()}{" "}
-          tokens）。请新建对话或输入 /compact 压缩历史。
+          tokens）。可输入 /compact 压缩历史，或缩小资料范围。
         </span>
       </div>
     );

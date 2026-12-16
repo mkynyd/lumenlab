@@ -24,7 +24,7 @@ export const USER_API_KEYS_ENABLED =
   process.env.USER_API_KEYS_ENABLED === "true";
 
 /**
- * Read provider keys straight from `.env` before any database lookup.
+ * Use `.env` keys first after checking account and profile status.
  *
  * Single-tenant self-hosting should keep this on and put
  * `VOLCENGINE_API_KEY` / `BAILIAN_API_KEY` / `DEEPSEEK_API_KEY` /

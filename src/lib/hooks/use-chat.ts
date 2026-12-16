@@ -20,6 +20,8 @@ import type { UISurface } from "@/lib/chat/intelligent-ui/catalog";
 import type { ChatAttachmentDto } from "@/lib/chat/message-attachments";
 import { attachmentKindFromMimeType } from "@/lib/files/attachment-kind";
 import type { ProjectType } from "@/components/chat/quick-task-bar";
+import { compactCommand } from "@/lib/chat/compact-command";
+import { ApiError, fetchJson } from "@/lib/api/client";
 import { queryKeys } from "@/lib/query-keys";
 import type { ArtifactDownload } from "@/lib/artifacts/download";
 import { aggregateSources, type AgentSource } from "@/lib/agent/sources";
@@ -147,7 +149,7 @@ export function useChat(options: UseChatOptions = {}) {
     status: "warn" | "compress" | "overflow";
     tokens: number;
     ratio: number;
-  } | null>(null);
+  } | { status: "manual"; message: string } | null>(null);
   const [model, setModel] = useState(() => chatModelForPreference(options.model));
   const [selectionMode, setSelectionMode] = useState<"auto" | "manual">("auto");
   const [executionProfile, setExecutionProfile] = useState<ExecutionProfile>("balanced");
@@ -222,8 +224,46 @@ export function useChat(options: UseChatOptions = {}) {
     });
   }, [conversationId, messages.length, options.projectId, options.model, options.reasoningEffort]);
 
+  const compacting = useRef(false);
   const performSend = useCallback(
     async (input: SendMessageInput) => {
+      const focus = compactCommand(input);
+      if (focus !== null) {
+        if (compacting.current || isStreaming) return false;
+        if (input.attachments?.length || focus.length > 1000) {
+          setError(input.attachments?.length ? "压缩历史时请先移除附件" : "压缩要求请控制在 1000 字以内");
+          return false;
+        }
+        setError(null);
+        if (!conversationId) {
+          setContextBudget({ status: "manual", message: "当前还没有可压缩的对话" });
+          return false;
+        }
+        compacting.current = true;
+        const session = streamSessionRef.current;
+        setContextBudget({ status: "manual", message: "正在压缩较早的对话…" });
+        try {
+          const result = await fetchJson<{ success: boolean; compressedCount?: number }>(
+            "/api/chat/compact", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ conversationId, prompt: focus || undefined }),
+            });
+          if (session !== streamSessionRef.current || conversationIdRef.current !== conversationId) return false;
+          setContextBudget({ status: "manual", message: result.success
+            ? `已压缩 ${result.compressedCount} 条历史消息，最近 6 轮保留原文`
+            : "较早的对话已全部处理，最近 6 轮保留原文" });
+          input.onAccepted?.();
+          return true;
+        } catch (error) {
+          if (session === streamSessionRef.current && conversationIdRef.current === conversationId) {
+            setContextBudget(null);
+            setError(error instanceof ApiError ? error.message : "未收到压缩结果，请稍后重试");
+          }
+          return false;
+        } finally {
+          compacting.current = false;
+        }
+      }
       if (modelBlockedReason) { setError(modelBlockedReason); return false; }
       const attachments = input.attachments || [];
       const content = input.content.trim() || (attachments.length > 0 ? "请阅读附件。" : "");
@@ -795,6 +835,7 @@ export function useChat(options: UseChatOptions = {}) {
     },
     [
       modelBlockedReason,
+      isStreaming,
       conversationId,
       intelligentUIStream,
       model,

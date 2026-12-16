@@ -1,3 +1,4 @@
+import { READABLE_STATUSES } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import { getEffectiveFileContent } from "@/lib/files/content-fingerprint";
 
@@ -9,7 +10,7 @@ export async function readProjectFile(
   offset = 0
 ): Promise<Record<string, unknown>> {
   const file = await prisma.fileAsset.findFirst({
-    where: { id: fileId, userId, projectId },
+    where: { id: fileId, userId, projectId, status: { in: READABLE_STATUSES } },
     select: {
       id: true,
       originalName: true,

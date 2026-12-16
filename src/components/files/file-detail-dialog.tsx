@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { fetchJson } from "@/lib/api/client";
 import { queryKeys } from "@/lib/query-keys";
-import { Download, Xmark } from "iconoir-react";
+import { Download, MoreHoriz, Xmark } from "iconoir-react";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import {
@@ -63,6 +63,7 @@ interface FileDetail {
   category: string | null;
   enhancementStatus?: string;
   hasEnhancedContent?: boolean;
+  baseVersion?: string;
   textContent: string | null;
   processingMetadata?: Record<string, unknown> | null;
   projectId: string | null;
@@ -92,8 +93,12 @@ function formatSize(bytes: number): string {
 
 const STATUS_LABELS: Record<string, string> = {
   uploaded: "排队中",
+  stored: "仅原件",
+  paused: "已暂停",
   parsing: "解析中",
   parsed: "已解析",
+  partial: "部分可读",
+  parsed_partial: "部分可读",
   failed: "解析失败",
 };
 
@@ -103,6 +108,7 @@ export function FileDetailDialog({
   onChanged,
   defaultTab = "original",
   shell = "dialog",
+  cellKey,
 }: {
   file: FileDetailTarget;
   onClose: () => void;
@@ -110,6 +116,7 @@ export function FileDetailDialog({
   defaultTab?: DetailTab;
   /** `dialog` 自带遮罩与面板；`embedded` 只出内容，由页面外壳负责导航。 */
   shell?: "dialog" | "embedded";
+  cellKey?: string;
 }) {
   const isEmbedded = shell === "embedded";
   const [tab, setTab] = useState<DetailTab>(defaultTab);
@@ -118,6 +125,7 @@ export function FileDetailDialog({
   const [enhancedError, setEnhancedError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [baseVersion, setBaseVersion] = useState<string>();
   const [message, setMessage] = useState<string | null>(null);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -125,6 +133,7 @@ export function FileDetailDialog({
 
   const detailQuery = useQuery({
     queryKey: queryKeys.files.detail(file.id),
+    refetchInterval: query => query.state.data?.file.status === "parsing" ? 2000 : false,
     queryFn: () => fetchJson<{ file: FileDetail }>(`/api/files/${file.id}`),
   });
   const detail = detailQuery.data?.file ?? null;
@@ -209,20 +218,29 @@ export function FileDetailDialog({
   }
 
   async function save() {
-    const response = await fetch(`/api/files/${file.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ textContent: draft }),
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      setMessage(typeof data.error === "string" ? data.error : "保存失败");
-      return;
+    if (busy) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/files/${file.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ textContent: draft, baseVersion }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setMessage(typeof data.error === "string" ? data.error : "保存失败，草稿仍在");
+        if (response.status === 409) await detailQuery.refetch();
+        return;
+      }
+      await detailQuery.refetch();
+      setEditing(false);
+      setMessage("手工修订已保存，检索分块已更新");
+      onChanged?.();
+    } catch {
+      setMessage("未收到保存结果，草稿仍在，请核对后再试");
+    } finally {
+      setBusy(false);
     }
-    await detailQuery.refetch();
-    setEditing(false);
-    setMessage("手工修订已保存，检索分块已更新");
-    onChanged?.();
   }
 
   async function reparse() {
@@ -231,7 +249,13 @@ export function FileDetailDialog({
     try {
       const response = await fetch(`/api/files/${file.id}/parse`, { method: "POST" });
       if (!response.ok) throw new Error("reparse failed");
-      setMessage("已重新排队解析");
+      const result = await response.json() as { file?: { status?: string; retained?: boolean } };
+      const state = result.file?.status;
+      setMessage(result.file?.retained ? "重新解析未完成，已保留上次内容" :
+        state === "paused" ? "此批已暂停，请在项目中继续导入" :
+        state === "failed" ? "重新解析失败" :
+        state === "parsing" ? null : "已完成解析");
+      await detailQuery.refetch();
       onChanged?.();
     } catch {
       setMessage("重新解析失败");
@@ -365,10 +389,15 @@ export function FileDetailDialog({
             <Button
               variant="ghost"
               size="sm"
+              disabled={busy || (!editing && (detail?.status === "stored" || detail?.status === "parsing" || detail?.status === "paused"))}
               className="h-7 rounded-full text-xs text-[var(--color-text-secondary)]"
               onClick={() => {
                 // 每次进入编辑都从当前正文起步，避免沿用上一轮留下的草稿。
-                if (!editing) setDraft(parsedContent ?? "");
+                if (!editing) {
+                  setDraft(parsedContent ?? "");
+                  setBaseVersion(detail?.baseVersion);
+                }
+                setMessage(null);
                 setEditing((value) => !value);
               }}
             >
@@ -376,15 +405,26 @@ export function FileDetailDialog({
             </Button>
           )}
           <Button variant="ghost" size="sm" asChild className="h-7 rounded-full text-xs">
-            <a href={`${originalUrl}?download=1`} download>
-              <Download width={14} height={14} strokeWidth={1.8} />
-              下载原件
+            <a href={`${originalUrl}?download=1`} download aria-label="下载原件" className="max-sm:size-10 max-sm:p-0">
+              <Download width={16} height={16} strokeWidth={1.8} />
+              <span className="hidden sm:inline">下载原件</span>
             </a>
           </Button>
           <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button variant="ghost" size="sm">管理资料</Button></DropdownMenuTrigger>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" aria-label="管理资料" className="max-sm:size-10 max-sm:p-0">
+                <MoreHoriz width={18} height={18} className="sm:hidden" aria-hidden />
+                <span className="hidden sm:inline">管理资料</span>
+              </Button>
+            </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem disabled={busy} onSelect={() => void reparse()}>重新解析</DropdownMenuItem>
+              {detail?.status === "paused" && detail.projectId ? (
+                <DropdownMenuItem asChild>
+                  <Link href={`/projects/${detail.projectId}?imports=1`}>返回项目继续导入</Link>
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem disabled={busy || editing || detail?.status === "stored" || detail?.status === "parsing" || detail?.status === "paused"} onSelect={() => void reparse()}>重新解析</DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={() => setDeleteOpen(true)}>删除</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -398,6 +438,7 @@ export function FileDetailDialog({
               <textarea
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
+                readOnly={busy}
                 aria-label="编辑解析内容"
                 className="min-h-[50vh] w-full resize-y rounded-[var(--radius-md)] bg-[var(--color-panel)] p-3 font-mono text-xs outline-none focus:bg-[var(--color-project-surface-hover)]"
               />
@@ -416,8 +457,11 @@ export function FileDetailDialog({
               />
             ) : (
               <p className="text-sm text-[var(--color-text-secondary)]">
-                {detail.status === "failed"
-                  ? "解析失败，没有可展示的解析内容。可以在「原始文件」里查看原件，或尝试重新解析。"
+                {detail.status === "paused" && detail.projectId
+                  ? <a className="text-[var(--color-accent)] underline" href={`/projects/${detail.projectId}?imports=1`}>返回项目继续导入</a>
+                  : detail.status === "stored" ? "视频仅保存原件，不参与检索。可在对话中添加视频附件。"
+                  : detail.status === "failed"
+                  ? (typeof detail.processingMetadata?.parseError === "string" ? detail.processingMetadata.parseError : "解析失败，可在原始文件里查看原件。")
                   : "这份文件还没有解析内容。"}
                 {detail.status === "failed" && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void reparse()}>重试解析</Button>}
               </p>
@@ -425,6 +469,7 @@ export function FileDetailDialog({
           ) : (
             <OriginalView
               mimeType={detail.mimeType}
+              citation={cellKey ? { fileId: file.id, key: cellKey } : undefined}
               url={originalUrl}
               name={detail.originalName}
               status={detail.status}
@@ -433,7 +478,8 @@ export function FileDetailDialog({
           )}
         </div>
 
-        <div className="border-t border-[var(--color-border-light)] bg-[var(--color-panel-muted)] px-4 py-2">
+        <div className={cn("border-t border-[var(--color-border-light)] bg-[var(--color-panel-muted)] px-4 py-2",
+          cellKey && tab === "original" && !quality?.warningCount && !message && "max-sm:hidden")}>
           <div className="flex items-center justify-between gap-3">
             <button
               onClick={() => setQualityOpen((value) => !value)}
@@ -447,16 +493,20 @@ export function FileDetailDialog({
               <span aria-hidden>{qualityOpen ? " ▾" : " ▸"}</span>
             </button>
             <div className="flex items-center gap-2">
-              <span className="text-xs text-[var(--color-text-secondary)]">{message}</span>
+              <span role="status" className="text-xs text-[var(--color-text-secondary)]">{message ?? (
+                detail?.status === "parsing" ? "正在解析" :
+                typeof detail?.processingMetadata?.parseError === "string" && detail.status !== "failed"
+                  ? "重新解析未完成，已保留上次内容" : null
+              )}</span>
               {editing && (
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={!draft.trim()}
+                  disabled={busy || !draft.trim()}
                   className="h-7 bg-[var(--color-project-action)] text-[var(--color-project-action-contrast)] hover:bg-[var(--color-project-action-hover)]"
                   onClick={() => void save()}
                 >
-                  保存修订
+                  {busy ? "正在保存" : "保存修订"}
                 </Button>
               )}
 
@@ -534,6 +584,7 @@ export function FileDetailDialog({
 
 /** 按类型选择原件查看方式；无法可靠在线渲染的类型明确说明并给下载入口。 */
 function OriginalView({
+  citation,
   mimeType,
   url,
   name,
@@ -544,6 +595,7 @@ function OriginalView({
   url: string;
   name: string;
   status: string;
+  citation?: { fileId: string; key: string };
   onViewParsed?: () => void;
 }) {
   if (status === "parsing" || status === "uploaded") {
@@ -556,7 +608,7 @@ function OriginalView({
 
   if (PDF_PATTERN.test(mimeType)) {
     // 不交给浏览器内置查看器：部分嵌入子集字体的 PDF 在它那里会整页空白。
-    return <PdfCanvasViewer url={url} title={name} onViewParsed={onViewParsed} />;
+    return <PdfCanvasViewer citation={citation} url={url} title={name} onViewParsed={onViewParsed} />;
   }
 
   if (IMAGE_PATTERN.test(mimeType)) {

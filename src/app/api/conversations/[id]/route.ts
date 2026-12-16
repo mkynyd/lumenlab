@@ -19,7 +19,7 @@ export async function GET(
   const conversation = await prisma.conversation.findFirst({
     where: { id, userId: session.user.id },
     include: {
-      messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: chatMessageSelect(session.user.id) },
+      messages: { where: { role: { in: ["user", "assistant"] } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: chatMessageSelect(session.user.id) },
     },
   });
 

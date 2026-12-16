@@ -3,6 +3,7 @@
  * KnowledgeIndex used by the six knowledge operations. Ownership is enforced
  * here so tools can never read another user's parse runs by guessing ids.
  */
+import { READABLE_STATUSES } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import type { KnowledgeIndex, KnowledgeObject, KnowledgePage } from "./document-access";
 
@@ -21,7 +22,7 @@ export async function loadKnowledgeIndex(
   input: LoadKnowledgeIndexInput
 ): Promise<KnowledgeIndex | null> {
   const file = await prisma.fileAsset.findFirst({
-    where: { id: input.fileAssetId, userId: input.userId },
+    where: { id: input.fileAssetId, userId: input.userId, status: { in: READABLE_STATUSES } },
     select: { id: true, projectId: true, processingMetadata: true },
   });
   if (!file) return null;
@@ -92,7 +93,7 @@ export async function loadProjectKnowledge(
     where: {
       userId,
       projectId,
-      status: { in: ["parsed", "partial", "parsed_partial"] },
+      status: { in: READABLE_STATUSES },
       ...(selectedFileIds?.length ? { id: { in: [...selectedFileIds] } } : {}),
     },
     select: { id: true, originalName: true },

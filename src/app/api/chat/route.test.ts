@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   projectFindUnique: vi.fn(),
   fileFindFirst: vi.fn(),
   fileFindMany: vi.fn(),
+  fileGroups: vi.fn(),
   conversationFindFirst: vi.fn(),
   conversationCreate: vi.fn(),
   conversationUpdate: vi.fn(),
@@ -41,7 +42,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     project: { findFirst: mocks.projectFindFirst, findUnique: mocks.projectFindUnique },
-    fileAsset: { findFirst: mocks.fileFindFirst, findMany: mocks.fileFindMany },
+    fileAsset: { findFirst: mocks.fileFindFirst, findMany: mocks.fileFindMany, groupBy: mocks.fileGroups },
     conversation: {
       findFirst: mocks.conversationFindFirst,
       create: mocks.conversationCreate,
@@ -163,6 +164,7 @@ describe("POST /api/chat", () => {
     });
     mocks.fileFindFirst.mockResolvedValue(null);
     mocks.fileFindMany.mockResolvedValue([]);
+    mocks.fileGroups.mockResolvedValue([]);
     mocks.getProviderApiKey.mockRejectedValue(
       new Error("当前账户没有可用的 Alpha 访问配置")
     );
@@ -281,7 +283,12 @@ describe("POST /api/chat", () => {
         fileAssetId: String(i), title: "第" + i + "讲.pdf", snippet: "正文片段" + i,
       }));
       mocks.getProviderApiKey.mockResolvedValue("sk-test");
+      mocks.fileGroups.mockResolvedValueOnce([
+        { status: "parsed", _count: { _all: 191 } },
+        { status: "paused", _count: { _all: 2 } },
+      ]);
       mocks.retrieveProjectContext.mockResolvedValueOnce({
+        debug: { path: "keyword_search", strategy: "keyword_search", candidateFileCount: sources.length },
         sources, context: sources.map(s => s.snippet).join("\n"), notice: "仅关键词检索", truncated: true,
       });
       mocks.deepseekStream.mockResolvedValue(makeStreamResult({ deltas: [{ content: "复习提纲" }] }));
@@ -295,6 +302,8 @@ describe("POST /api/chat", () => {
       expect(body).toContain("第190讲.pdf");
       const messages = JSON.stringify(mocks.deepseekStream.mock.calls[0][0].messages);
       expect(messages).toContain("正文片段190");
+      expect(messages).toContain("项目资料共 193 份，当前可读 191 份");
+      expect(messages).toContain("另有 2 份暂不可读");
       expect(messages).toContain("仅关键词检索");
       expect(messages).toContain("不能声称已逐页读完");
       const saved = mocks.messageUpdate.mock.calls.find(([input]) => input.data.sources)?.[0].data.sources;
@@ -403,7 +412,9 @@ describe("POST /api/chat", () => {
     const originalFlag = process.env.AGENT_ORCHESTRATOR_ENABLED;
     process.env.AGENT_ORCHESTRATOR_ENABLED = "1";
     mocks.getProviderApiKey.mockResolvedValue("sk-test");
-    mocks.fileFindMany.mockResolvedValueOnce([
+    // Original images load before text, so a project with only an image
+    // can use the image itself. Do not pass a text fixture as a media asset.
+    mocks.fileFindMany.mockImplementation(async ({ where }) => where.mimeType ? [] : [
       {
         id: "file-1",
         originalName: "网络安全实习指导书.md",
@@ -958,6 +969,7 @@ describe("Streaming tool loop", () => {
     });
     mocks.fileFindFirst.mockResolvedValue(null);
     mocks.fileFindMany.mockResolvedValue([]);
+    mocks.fileGroups.mockResolvedValue([]);
     mocks.conversationCreate.mockResolvedValue({
       id: "conversation-1",
       userId: "user-1",

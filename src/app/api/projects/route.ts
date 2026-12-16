@@ -1,11 +1,13 @@
 import { ALL_CHAT_MODELS, LEGACY_CHAT_MODELS, DEFAULT_CHAT_MODEL, activeModelForStoredModel } from "@/lib/chat/model-catalog";
 import { NextResponse } from "next/server";
+import { replayableCreate } from "@/lib/api/replay-create";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { z } from "zod";
 import { getDefaultQuickActions } from "@/lib/quick-actions";
 
 const createProjectSchema = z.object({
+  requestId: z.string().uuid().optional(),
   name: z.string().min(1, "项目名称不能为空").max(100),
   description: z.string().max(2000).optional(),
   type: z.enum(["experiment", "review", "coding", "general"]),
@@ -92,10 +94,12 @@ export async function POST(request: Request) {
   // 顶层 create 带嵌套 create + include 会让查询编译器把子写入并发派发到
   // 同一连接（pg 驱动适配器下已弃用），因此拆成事务内串行三步：
   // 建项目、批量建快捷指令、再读回组装响应。
-  const project = await prisma.$transaction(async (tx) => {
+  const userId = session.user.id;
+  const create = (id?: string) => prisma.$transaction(async (tx) => {
     const created = await tx.project.create({
       data: {
-        userId: session.user.id,
+        ...(id && { id }),
+        userId,
         name: body.name,
         description: body.description || null,
         type: body.type,
@@ -114,6 +118,12 @@ export async function POST(request: Request) {
     return created;
   });
 
+  const { value: project, replayed } = await replayableCreate(
+    "project", { userId, ...body },
+    id => prisma.project.findFirst({ where: { id, userId }, select: { id: true } }),
+    create,
+  );
+  if (replayed) return NextResponse.json({ project: { id: project.id }, replayed: true });
   const loaded = await prisma.project.findUniqueOrThrow({
     where: { id: project.id },
     include: {

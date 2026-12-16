@@ -7,6 +7,7 @@ interface PrefetchFile {
   id: string;
   originalName: string;
   status: string;
+  mimeType?: string;
   textContent: string | null;
   enhancedContent: string | null;
   enhancementStatus: string;
@@ -17,6 +18,8 @@ export interface PrefetchProjectMaterialInput {
   userId: string;
   projectId: string;
   selectedFileIds: string[];
+  /** File IDs whose original images were actually loaded for this turn. */
+  attachedImageIds?: readonly string[];
   prompt: string;
   maxChars?: number;
 }
@@ -96,6 +99,7 @@ export async function prefetchProjectMaterialForQuickTask(
       id: true,
       originalName: true,
       status: true,
+      mimeType: true,
       textContent: true,
       enhancedContent: true,
       enhancementStatus: true,
@@ -103,6 +107,7 @@ export async function prefetchProjectMaterialForQuickTask(
     },
   });
 
+  const attached = new Set(input.attachedImageIds);
   const orderedFiles = orderSelectedFiles(files, selectedFileIds);
   const totalCandidateFileCount = selectedOnly ? selectedFileIds.length : files.length;
   const parsed = orderedFiles.filter((file) => ["parsed", "partial", "parsed_partial"].includes(file.status));
@@ -121,14 +126,16 @@ export async function prefetchProjectMaterialForQuickTask(
       (expectsPages && pageCount !== undefined && pages.length !== pageCount) ||
       pages.some((page, index) => page.pageNumber !== index + 1);
     // Never attach a page number from a clipped parse to unpaginated text.
-    const flat = !numbered.body || numbered.truncated
+    let flat = !numbered.body || numbered.truncated
       ? compactText(getEffectiveFileContent(file)).replace(/【第(\d+)页】/g, "（原文第$1页）") : "";
+    const originalOnly = !numbered.body && !flat && attached.has(file.id) && file.mimeType?.startsWith("image/");
+    if (originalOnly) flat = "本轮已附原图，无可检索的转写文字。请直接核对图中关系，无法辨认的地方要说明。";
     const supplement = numbered.body && flat.length > numbered.body.length ? flat : "";
     const size = numbered.body
       ? numbered.body.length + (supplement ? UNPAGED.length + supplement.length : 0)
       : flat.length;
     if (!size) return [];
-    return [{ file, pages, numbered, flat, supplement, size, partial, pageCount }];
+    return [{ file, pages, numbered, flat, supplement, size, partial: partial || !!originalOnly, pageCount }];
   });
   if (readable.length === 0) {
     return {

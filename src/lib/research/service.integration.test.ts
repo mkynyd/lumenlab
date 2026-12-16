@@ -19,6 +19,27 @@ afterAll(async () => {
 });
 
 describe("Research follow-up asset inheritance", () => {
+  it("replays a launch without a second workspace, plan, run or planning job", async () => {
+    const { id: userId } = await prisma.user.create({ data: { passwordHash: "integration-only" } });
+    const requestId = randomUUID();
+    try {
+      const start = () => createResearchWorkspace({ userId, name: "研究附件断线恢复", requestId });
+      const [workspace, same] = await Promise.all([start(), start()]);
+      expect(same.id).toBe(workspace.id);
+      const workspaceId = workspace.id;
+      const run = () => createResearchRun({ userId, workspaceId, question: "该论文的实验条件如何？", requestId });
+      const [first, second] = await Promise.all([run(), run()]);
+      expect(second.id).toBe(first.id);
+      expect((await run()).id).toBe(first.id);
+      expect(await prisma.researchRun.count({ where: { workspaceId } })).toBe(1);
+      expect(await prisma.researchPlanVersion.count({ where: { workspaceId } })).toBe(1);
+      expect(await prisma.researchWorkspace.count({ where: { userId } })).toBe(1);
+      expect(await prisma.agentExecution.count({ where: { userId } })).toBe(1);
+    } finally {
+      await prisma.user.delete({ where: { id: userId } });
+    }
+  });
+
   it("copies active snapshots, evidence and claims into new Run-owned records", async () => {
     const suffix = randomUUID();
     const user = await prisma.user.create({ data: { email: `research-follow-up-${suffix}@example.test`, passwordHash: "integration-only" } });

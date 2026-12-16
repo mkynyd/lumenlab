@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   messageFindMany: vi.fn(),
   messageUpdateMany: vi.fn(),
+  create: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $transaction: (fn: (tx: unknown) => Promise<unknown>) => fn({ message: { updateMany: mocks.messageUpdateMany, create: mocks.create } }),
     message: {
       findMany: mocks.messageFindMany,
       updateMany: mocks.messageUpdateMany,
@@ -58,25 +60,29 @@ describe("PrismaConversationAdapter.loadHistory", () => {
   });
 });
 
-describe("PrismaConversationAdapter.markMessagesCompressed", () => {
+describe("PrismaConversationAdapter.createContextSummary", () => {
   beforeEach(() => vi.clearAllMocks());
+  const args = { conversationId: "c", content: "摘要", messageIds: ["a", "b"], compressedCount: 2 };
 
-  it("can still mark ordinary messages as replaced", async () => {
+  it("preserves metadata on replaced messages and saves the new summary in the same transaction", async () => {
     mocks.messageUpdateMany.mockResolvedValue({ count: 2 });
     const adapter = new PrismaConversationAdapter();
-
-    await adapter.markMessagesCompressed({
-      conversationId: "conversation-1",
-      messageIds: ["message-1", "message-2"],
-      replacedBySummaryId: "summary-1",
+    await adapter.createContextSummary(args);
+    expect(mocks.messageUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        conversationId: "c",
+        OR: [{ subtype: null }, { subtype: { not: "compressed-replaced" } }],
+      }),
+      data: { subtype: "compressed-replaced" },
     });
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: "摘要", subtype: "context-summary" }),
+    }));
+  });
 
-    expect(mocks.messageUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          OR: [{ subtype: null }, { subtype: { not: "context-summary" } }],
-        }),
-      })
-    );
+  it("refuses to create a second summary after a concurrent update", async () => {
+    mocks.messageUpdateMany.mockResolvedValue({ count: 1 });
+    await expect(new PrismaConversationAdapter().createContextSummary(args)).rejects.toThrow("历史已更新");
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 });

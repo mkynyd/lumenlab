@@ -13,9 +13,7 @@ export interface TextCompletionAccess {
 
 /**
  * Resolves the key/model/provider tuple for one-shot text work (titles,
- * compression, enhancement, classification). It follows the same default
- * model as chat, so an .env-only deployment needs exactly one Ark key rather
- * than a separate legacy DeepSeek key.
+ * compression, enhancement, classification). Use the same provider routing as chat.
  */
 export async function getTextCompletionAccess(
   userId: string,

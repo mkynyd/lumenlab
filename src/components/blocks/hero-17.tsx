@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { motion } from "motion/react";
 import { Sparkles } from "lucide-react";
 
@@ -65,7 +66,10 @@ export function Hero17() {
               className="w-full rounded-2xl overflow-hidden"
               style={{ aspectRatio: "16/10" }}
             >
-              <img
+              <Image
+                unoptimized
+                width={1200}
+                height={750}
                 src="https://images.unsplash.com/photo-1544787219-7f47ccb76574?w=1200&h=750&fit=crop"
                 alt="Morning ritual setup"
                 className="w-full h-full object-cover"
@@ -95,7 +99,10 @@ export function Hero17() {
                   whileHover={{ scale: 1.02 }}
                   className="rounded-xl overflow-hidden aspect-square cursor-pointer"
                 >
-                  <img
+                  <Image
+                    unoptimized
+                    width={400}
+                    height={400}
                     src={item.src}
                     alt={item.alt}
                     className="w-full h-full object-cover"

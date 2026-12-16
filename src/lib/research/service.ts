@@ -1,4 +1,5 @@
 import { researchDeliveryLabel } from "./delivery";
+import { replayableCreate } from "@/lib/api/replay-create";
 import { prisma } from "@/lib/db";
 import { PrismaAgentExecutionStore } from "@/lib/agent/executions/prisma-agent-execution-store";
 import {
@@ -200,6 +201,7 @@ export async function getResearchWorkspace(userId: string, workspaceId: string) 
 }
 
 export async function createResearchWorkspace(input: {
+  requestId?: string;
   userId: string;
   name: string;
   description?: string | null;
@@ -212,8 +214,10 @@ export async function createResearchWorkspace(input: {
     if (!project) throw new ResearchServiceError("NOT_FOUND", "项目不存在或无权访问");
   }
   const domainProfile = resolveResearchDomainProfile(input.domainProfileKey);
-  return prisma.researchWorkspace.create({
+  const include = { project: { select: { id: true, name: true } } } as const;
+  const create = (id?: string) => prisma.researchWorkspace.create({
     data: {
+      ...(id && { id }),
       userId: input.userId,
       name: input.name.trim(),
       description: input.description?.trim() || null,
@@ -221,8 +225,13 @@ export async function createResearchWorkspace(input: {
       domainProfileKey: domainProfile.key,
       budgetProfile: input.budgetProfile as PrismaResearchBudgetProfile | undefined,
     },
-    include: { project: { select: { id: true, name: true } } },
+    include,
   });
+  const { value } = await replayableCreate("workspace", input,
+    id => prisma.researchWorkspace.findFirst({ where: { id, userId: input.userId }, include }),
+    create,
+  );
+  return value;
 }
 
 export async function updateResearchWorkspace(input: {
@@ -252,6 +261,7 @@ export async function updateResearchWorkspace(input: {
 }
 
 export async function createResearchRun(input: {
+  requestId?: string;
   userId: string;
   workspaceId: string;
   question: string;
@@ -269,9 +279,11 @@ export async function createResearchRun(input: {
   const researchSkills = await buildResearchSkillRunConfiguration(plan);
   const modelConfiguration = { ...researchModelConfiguration(commanderModel), researchSkills };
 
-  const created = await prisma.$transaction(async (tx) => {
+  const include = { activePlanVersion: true, questions: { orderBy: { orderIndex: "asc" } } } as const;
+  const create = (id?: string) => prisma.$transaction(async (tx) => {
     const run = await tx.researchRun.create({
       data: {
+        ...(id && { id }),
         workspaceId: workspace.id,
         userId: input.userId,
         followUpOfId: input.followUpOfId ?? null,
@@ -305,10 +317,14 @@ export async function createResearchRun(input: {
       })),
     });
     return tx.researchRun.findUniqueOrThrow({
-      where: { id: run.id },
-      include: { activePlanVersion: true, questions: { orderBy: { orderIndex: "asc" } } },
+      where: { id: run.id }, include,
     });
   });
+  const { value: created, replayed } = await replayableCreate("run", input,
+    id => prisma.researchRun.findFirst({ where: { id, userId: input.userId, workspaceId: workspace.id }, include }),
+    create,
+  );
+  if (replayed) return created;
   try {
     if (input.followUpOfId) {
       await inheritFollowUpResearchAssets({ userId: input.userId, workspaceId: workspace.id, fromRunId: input.followUpOfId, toRunId: created.id });

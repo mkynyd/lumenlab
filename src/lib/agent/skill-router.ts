@@ -6,6 +6,7 @@
  * 当无 triggers 时 fallback 到硬编码关键词以确保向后兼容。
  */
 
+import { learningIntent } from "./learning-intent";
 import { skillRegistry } from "./skill-registry";
 
 export type TaskProfile = "simple" | "rag" | "research" | "workflow";
@@ -92,6 +93,8 @@ function needsProjectMaterial(input: SkillRouteInput) {
     "文件",
     "文档",
     "课件",
+    "讲义",
+    "教材",
     "ppt",
     "章节",
     "根据这些",
@@ -168,9 +171,7 @@ function routeByTriggers(input: SkillRouteInput) {
     if (excludeHits.length > 0) continue;
 
     // include 检查
-    const includeHits = triggers.include.filter((p) =>
-      includesAny(text, [p]) || (files && includesAny(files, [p]))
-    );
+    const includeHits = triggers.include.filter(p => includesAny(text, [p]));
     if (includeHits.length === 0) continue;
 
     // 置信度：命中数 / 总 include 数，基础值不低于 0.78
@@ -290,6 +291,16 @@ function routeByHardcodedRules(input: SkillRouteInput) {
 }
 
 function routeByRules(input: SkillRouteInput) {
+  const intent = learningIntent(input.message);
+  if (intent === "outline" || intent === "check_practice") {
+    return { skillId: null, confidence: 0.98, reason: "Use existing course material without generating exercises" };
+  }
+  if (intent === "practice" || intent === "first_hint") {
+    const skillId = intent === "practice" ? "exam-coach" : "socratic-tutor";
+    if (getBuiltinSkillIds().has(skillId)) {
+      return { skillId, confidence: 0.98, reason: "User requested " + intent };
+    }
+  }
   // 优先尝试 triggers-based 路由
   const triggerMatch = routeByTriggers(input);
   if (triggerMatch) return triggerMatch;
@@ -307,7 +318,8 @@ function missingInfoFor(skillId: string, input: SkillRouteInput) {
   }
   if (
     (skillId === "exam-extract" || skillId === "exam-coach" || skillId === "code-reader") &&
-    !hasProjectContext(input)
+    !hasProjectContext(input) && !(input.projectId && needsProjectMaterial(input)) &&
+    !(skillId === "exam-coach" && learningIntent(input.message) === "practice" && !needsProjectMaterial(input))
   ) {
     return [CONTEXT_REQUEST];
   }

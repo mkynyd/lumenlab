@@ -14,8 +14,8 @@ function repository(
 }
 
 describe("resolveProviderApiKey from environment", () => {
-  it("uses an .env key before any database lookup", async () => {
-    const repo = repository(null);
+  it("uses the environment key for an active account without a central profile", async () => {
+    const repo = repository({ accessStatus: "active", credentialProfile: null });
     const result = await resolveProviderApiKey("user-1", "volcengine", {
       repository: repo,
       decryptKey: vi.fn(),
@@ -23,13 +23,25 @@ describe("resolveProviderApiKey from environment", () => {
     });
 
     expect(result).toBe("ark-secret-key");
-    expect(repo.findAccess).not.toHaveBeenCalled();
+    expect(repo.findAccess).toHaveBeenCalledWith("user-1", "volcengine");
+  });
+
+  it.each([
+    [null, "access_unavailable"],
+    [{ accessStatus: "revoked", credentialProfile: null }, "access_revoked"],
+    [{ accessStatus: "active", credentialProfile: { status: "disabled", credentials: [] } }, "profile_disabled"],
+  ] as const)("enforces %s even with a configured key", async (access, code) => {
+    await expect(resolveProviderApiKey("user-1", "bailian", {
+      repository: repository(access),
+      decryptKey: vi.fn(),
+      env: { BAILIAN_API_KEY: "configured-tenant-key" },
+    })).rejects.toMatchObject({ code });
   });
 
   it("ignores empty and placeholder values", async () => {
     await expect(
       resolveProviderApiKey("user-1", "bailian", {
-        repository: repository(null),
+        repository: repository({ accessStatus: "active", credentialProfile: null }),
         decryptKey: vi.fn(),
         env: { BAILIAN_API_KEY: "your-bailian-key" },
       })
@@ -38,7 +50,7 @@ describe("resolveProviderApiKey from environment", () => {
 
   it("accepts the provider alias variable", async () => {
     const result = await resolveProviderApiKey("user-1", "volcengine", {
-      repository: repository(null),
+      repository: repository({ accessStatus: "active", credentialProfile: null }),
       decryptKey: vi.fn(),
       env: { ARK_API_KEY: "alias-ark-key" },
     });

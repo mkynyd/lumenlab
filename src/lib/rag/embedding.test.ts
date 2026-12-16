@@ -17,6 +17,7 @@ const mockFetch = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    modelUsageRecord: { create: vi.fn() },
     fileAsset: { findUnique: mockPrismaFileAssetFindUnique },
     $executeRawUnsafe: mockPrismaExecuteRawUnsafe,
     $queryRawUnsafe: mockPrismaExecuteRawUnsafe,
@@ -63,7 +64,7 @@ describe("embedding", () => {
       }), { status: 200, headers: { "Content-Type": "application/json" } })
     );
 
-    await embedTexts(["hello"], "sk-test");
+    await embedTexts(["hello"], "sk-test", { userId: "test-user" });
 
     expect(mockFetch).toHaveBeenCalledWith(
       "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding",
@@ -79,7 +80,7 @@ describe("embedding", () => {
       },
     });
 
-    const vector = await embedQuery("hello", "sk-test");
+    const vector = await embedQuery("hello", "sk-test", { userId: "test-user" });
 
     expect(vector).toHaveLength(EMBEDDING_DIM);
     expect(mockCreateMultiModalEmbedding).toHaveBeenCalledWith({
@@ -101,7 +102,7 @@ describe("embedding", () => {
       },
     });
 
-    const vectors = await embedTexts(["a", "b"], "sk-test");
+    const vectors = await embedTexts(["a", "b"], "sk-test", { userId: "test-user" });
 
     expect(vectors).toHaveLength(2);
     expect(vectors[0]).toHaveLength(EMBEDDING_DIM);
@@ -115,7 +116,7 @@ describe("embedding", () => {
       message: "bad request",
     });
 
-    await expect(embedQuery("hello", "sk-test")).rejects.toThrow("Embedding failed");
+    await expect(embedQuery("hello", "sk-test", { userId: "test-user" })).rejects.toThrow("Embedding failed");
   });
 
   it("throws on dimension mismatch", async () => {
@@ -126,7 +127,7 @@ describe("embedding", () => {
       },
     });
 
-    await expect(embedQuery("hello", "sk-test")).rejects.toThrow("dimension mismatch");
+    await expect(embedQuery("hello", "sk-test", { userId: "test-user" })).rejects.toThrow("dimension mismatch");
   });
 
   it("embedChunksForFile fuses text with image and video URLs", async () => {

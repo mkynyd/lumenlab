@@ -13,6 +13,8 @@ export async function POST() {
     where: {
       userId: session.user.id,
       status: "parsing",
+      // Durable jobs have their own lease recovery. A long queue is not a failed parse.
+      parseJob: null,
       updatedAt: { lt: staleBefore },
     },
     data: {

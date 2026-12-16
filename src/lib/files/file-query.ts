@@ -37,6 +37,9 @@ export const FILE_MIME_GROUPS = [
 export type FileMimeGroup = FileLibraryMimeGroup;
 
 export const FILE_QUERY_STATUSES = [
+  "stored",
+  "partial",
+  "paused",
   "parsing",
   "parsed",
   "warning",
@@ -110,6 +113,12 @@ const WARNING_COUNT_SQL = Prisma.sql`COALESCE((f."processingMetadata" -> 'parseR
 
 function statusSql(status: FileQueryStatus): Prisma.Sql {
   switch (status) {
+    case "stored":
+      return Prisma.sql`f.status = 'stored'`;
+    case "partial":
+      return Prisma.sql`f.status IN ('partial', 'parsed_partial')`;
+    case "paused":
+      return Prisma.sql`f.status = 'paused'`;
     case "parsing":
       // 排队的文件 status 仍是 uploaded，只有开始转换才写 parsing。
       return Prisma.sql`f.status IN ('uploaded', 'parsing')`;
@@ -275,6 +284,7 @@ interface FileQueryRow {
   hasEnhancedContent: boolean;
   warningCount: number;
   embeddingStatus: string | null;
+  parseError: string | null;
   matchKind: FileMatchKind | null;
   snippet: string | null;
   rank: number;
@@ -374,6 +384,7 @@ export async function queryFiles(
         (COALESCE(f."enhancedContent", '') <> '') AS "hasEnhancedContent",
         ${WARNING_COUNT_SQL} AS "warningCount",
         f."processingMetadata" ->> 'embeddingStatus' AS "embeddingStatus",
+        CASE WHEN f.status IN ('failed', 'parsed', 'partial', 'parsed_partial') AND f."importBatchId" IS NOT NULL THEN left(f."processingMetadata" ->> 'parseError', 120) END AS "parseError",
         ${q ? matchKindSql(q) : Prisma.sql`NULL::text`} AS "matchKind",
         ${q ? snippetSql(q) : Prisma.sql`NULL::text`} AS snippet,
         ${q ? rankSql(q) : Prisma.sql`0`} AS rank
@@ -408,6 +419,7 @@ export async function queryFiles(
       hasEnhancedContent: Boolean(row.hasEnhancedContent),
       warningCount: Number(row.warningCount ?? 0),
       embeddingStatus: row.embeddingStatus,
+      parseError: row.parseError,
       matchKind: row.matchKind,
       snippet: row.snippet,
     })),

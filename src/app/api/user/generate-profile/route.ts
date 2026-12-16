@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const profilePrompt = await generateUserProfilePrompt(nickname, profession, details, apiKey);
+    const profilePrompt = await generateUserProfilePrompt(nickname, profession, details, apiKey, { userId: session.user.id });
     await prisma.user.update({
       where: { id: session.user.id },
       data: { profilePrompt },

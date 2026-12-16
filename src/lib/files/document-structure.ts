@@ -3,7 +3,7 @@
  * the parser's own block tree, so Agent knowledge access can enumerate
  * coverage instead of treating a flat Markdown string as the whole document.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import type { DocumentBlock, ParsingMetadata } from "@/lib/document-pipeline/types";
@@ -117,7 +117,8 @@ export function summarizeDocumentBlocks(blocks: readonly DocumentBlock[], pageCo
 }
 
 export async function persistDocumentStructure(
-  input: PersistDocumentStructureInput
+  input: PersistDocumentStructureInput,
+  transaction?: Prisma.TransactionClient,
 ): Promise<{ pageCount: number; objectCount: number }> {
   const summary = summarizeDocumentBlocks(input.blocks, input.metadata.pageCount);
   const pageSnapshots = assembleDocumentPages(input.blocks);
@@ -143,25 +144,22 @@ export async function persistDocumentStructure(
   const pageIds = new Map<number, string>();
   let objectCount = 0;
 
-  await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    for (const [pageNumber, stats] of summary.pageStats) {
-      const page = await tx.documentPage.create({
-        data: {
-          parseRunId: input.parseRunId,
-          fileAssetId: input.fileAssetId,
-          pageNumber,
-          pageLabel: pageNumber > 0 ? `第 ${pageNumber} 页` : "未分页",
-          charCount: stats.charCount,
-          blockCount: stats.blockCount,
-          metadata: {
-            source: "block_tree",
-            rawText: pageSnapshotByNumber.get(pageNumber)?.rawText ?? "",
-            emptyReason: stats.blockCount === 0 ? "no_objects" : pageSnapshotByNumber.get(pageNumber)?.emptyReason ?? null,
-          },
+  const write = async (tx: Prisma.TransactionClient) => {
+    // Assign IDs before insertion so a 500-page document needs one page write.
+    const pages = [...summary.pageStats].map(([pageNumber, stats]) => {
+      const id = randomUUID();
+      pageIds.set(pageNumber, id);
+      return {
+        id, parseRunId: input.parseRunId, fileAssetId: input.fileAssetId, pageNumber,
+        pageLabel: pageNumber > 0 ? `第 ${pageNumber} 页` : "未分页",
+        charCount: stats.charCount, blockCount: stats.blockCount,
+        metadata: {
+          source: "block_tree", rawText: pageSnapshotByNumber.get(pageNumber)?.rawText ?? "",
+          emptyReason: stats.blockCount === 0 ? "no_objects" : pageSnapshotByNumber.get(pageNumber)?.emptyReason ?? null,
         },
-      });
-      pageIds.set(pageNumber, page.id);
-    }
+      };
+    });
+    if (pages.length) await tx.documentPage.createMany({ data: pages });
 
     const objects = input.blocks.map((block, ordinal) => {
       const pageNumber = pageOf(block).pageNumber;
@@ -206,8 +204,9 @@ export async function persistDocumentStructure(
         completedAt: new Date(),
       },
     });
-  });
-
+  };
+  if (transaction) await write(transaction);
+  else await prisma.$transaction(write);
   return { pageCount: summary.pageCount, objectCount };
 }
 

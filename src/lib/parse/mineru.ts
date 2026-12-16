@@ -146,6 +146,7 @@ export async function pollMinerUTask(options: {
   while (Date.now() - startedAt < timeoutMs) {
     const result = await getBatchResult(options.token, options.taskId);
     if (!result) {
+      await options.onProgress?.("pending");
       await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
       continue;
     }
@@ -156,7 +157,7 @@ export async function pollMinerUTask(options: {
           totalPages: result.extract_progress.total_pages || 0,
         }
       : undefined;
-    options.onProgress?.(result.state, progress);
+    await options.onProgress?.(result.state, progress);
 
     if (result.state === "done") {
       return {
@@ -215,7 +216,7 @@ export async function parseFileWithMinerU(options: {
   };
 }> {
   const modelVersion = options.modelVersion ?? "vlm";
-  options.onProgress?.("uploading");
+  await options.onProgress?.("uploading");
   const submitted = await submitFileToMinerU({
     token: options.token,
     fileBuffer: options.fileBuffer,
@@ -223,13 +224,13 @@ export async function parseFileWithMinerU(options: {
     modelVersion,
   });
 
-  options.onProgress?.("pending");
+  await options.onProgress?.("pending");
   const result = await pollMinerUTask({
     token: options.token,
     taskId: submitted.taskId,
     onProgress: (state, progress) => {
       const stage = state === "running" ? "model" : state;
-      options.onProgress?.(
+      return options.onProgress?.(
         stage,
         progress
           ? { current: progress.extractedPages, total: progress.totalPages }

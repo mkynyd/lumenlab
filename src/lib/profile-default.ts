@@ -1,23 +1,36 @@
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { readProviderEnvKey } from "@/lib/provider-access";
 
 type DatabaseClient = PrismaClient | Prisma.TransactionClient;
 
-/**
- * 新用户默认 CredentialProfile：第一个 status=active 且含 active deepseek
- * 凭证的 profile（确定性排序，同注册码时代的行为等价）。
- * 无可用 profile 时返回 null，注册流程应拒绝注册（profile_unavailable）。
- */
+export function hasChatAccess(profile: {
+  status: string;
+  credentials: readonly { provider: string; status: string }[];
+}) {
+  if (profile.status !== "active") return false;
+  const current = profile.credentials.find(key => key.provider === "bailian");
+  if (current) return current.status === "active";
+  // A legacy profile has no usable chat key of its own on the new adapter.
+  return !!readProviderEnvKey("bailian") &&
+    profile.credentials.some(key => key.provider === "deepseek" && key.status === "active");
+}
+
+/** Prefer actual Bailian groups. Preserve single-tenant legacy assignments
+ * only when the deployment can supply a Bailian key itself. */
 export async function findDefaultCredentialProfile(
   client: DatabaseClient
 ): Promise<{ id: string } | null> {
-  return client.credentialProfile.findFirst({
-    where: {
-      status: "active",
-      credentials: {
-        some: { provider: "deepseek", status: "active" },
-      },
-    },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true },
+  function find(credentials: Prisma.ProviderCredentialListRelationFilter) {
+    return client.credentialProfile.findFirst({
+      where: { status: "active", credentials },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true },
+    });
+  }
+  const current = await find({ some: { provider: "bailian", status: "active" } });
+  if (current || !readProviderEnvKey("bailian")) return current;
+  return find({
+    some: { provider: "deepseek", status: "active" },
+    none: { provider: "bailian" },
   });
 }

@@ -5,10 +5,10 @@ import { extractOfflinePdfPages } from "@/lib/files/document-structure-backfill-
 
 export const MAX_SOURCE_BYTES = 40 * 1024 * 1024;
 
-export async function localProjectPdf(data: Buffer): Promise<PipelineResult> {
+export async function localProjectPdf(data: Buffer, onPage?: (current: number, total: number) => Promise<void>): Promise<PipelineResult> {
   const started = new Date().toISOString();
   if (data.length > MAX_SOURCE_BYTES) throw new RangeError("PDF 超出本地解析限制");
-  const pages = await extractOfflinePdfPages(data);
+  const pages = await extractOfflinePdfPages(data, onPage);
   const blocks: Extract<DocumentBlock, { type: "text" }>[] = pages.flatMap((content, i) => content
     ? [{ type: "text", content, id: crypto.randomUUID(), pageNumber: i + 1 }]
     : []);

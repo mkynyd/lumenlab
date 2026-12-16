@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { isReadable } from "@/lib/files/import-status";
+import { researchFailure, useResearchAttempt, type ResearchAttempt } from "./use-research-attempt";
 import { fetchJson } from "@/lib/api/client";
 import type { FileAttachment } from "@/lib/chat/router";
 
@@ -14,7 +16,7 @@ export interface ResearchLaunchInput {
   domainProfileKey?: string;
 }
 
-export type ResearchAttachmentStatus = "uploading" | "done" | "failed";
+export type ResearchAttachmentStatus = "uploading" | "parsing" | "done" | "partial" | "failed";
 
 export interface ResearchAttachmentState {
   id: string;
@@ -41,46 +43,97 @@ function truncateWithEllipsis(text: string, max: number): string {
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
 }
 
-interface UploadFileResult {
-  files?: Array<{ id?: string }>;
-  errors?: Array<{ name?: string; error?: string }>;
-  summary?: { total: number; succeeded: number; failed: number };
-}
+type Uploaded = { id: string; status: string; processingMetadata?: { parseError?: string; originalOnly?: boolean } | null };
+type UploadFileResult = { files: Uploaded[]; errors?: Array<{ error?: string }> };
 
-/**
- * 逐个附件上传到项目文件库（含解析 + RAG 索引）。返回失败数量；
- * 每个附件的状态通过 onStatus 回调逐文件上报。
- */
 export async function uploadResearchAttachments(
   projectId: string,
   attachments: FileAttachment[],
   onStatus: (id: string, status: ResearchAttachmentStatus, error?: string) => void,
+  attempt: ResearchAttempt,
 ): Promise<number> {
+  const url = `/api/projects/${projectId}/files`;
+  const { signal } = attempt.controller;
+  const waiting = new Map<string, string>();
   let failed = 0;
-  for (const attachment of attachments) {
-    onStatus(attachment.id, "uploading");
+  function report(id: string, file: Uploaded) {
+    if (file.status === "parsing") {
+      onStatus(id, "parsing");
+      waiting.set(file.id, id);
+      return;
+    }
+    waiting.delete(file.id);
+    if (isReadable(file) && !file.processingMetadata?.originalOnly) {
+      onStatus(id, file.status === "parsed" ? "done" : "partial");
+    } else {
+      failed++;
+      onStatus(id, "failed", file.status === "stored" ? "视频仅保存原件，不参与检索" : file.processingMetadata?.originalOnly ? "仅原图可用，研究需要文字资料" :
+        file.status === "paused" ? "导入已暂停，请先在项目中继续" :
+        file.processingMetadata?.parseError || "附件未能解析，请重试");
+    }
+  }
+  for (const [index, attachment] of attachments.entries()) {
+    signal.throwIfAborted();
+    const importId = `${attempt.id}_${index}`;
+    const reconcile = () => fetchJson<UploadFileResult>(`${url}?importId=${importId}`, { signal });
+    const savedId = attempt.received.get(attachment.id);
     try {
-      const formData = new FormData();
-      formData.append("files", attachment.data, attachment.name);
-      formData.append("category", "通用");
-      await fetchJson<UploadFileResult>(`/api/projects/${projectId}/files`, {
-        method: "POST",
-        body: formData,
-      });
-      onStatus(attachment.id, "done");
+      let file: Uploaded | undefined;
+      if (savedId) {
+        file = (await reconcile()).files.find(asset => asset.id === savedId);
+        if (file?.status === "failed") {
+          onStatus(attachment.id, "parsing");
+          await fetchJson(`/api/files/${file.id}/parse`, { method: "POST", signal });
+          file = (await reconcile()).files.find(asset => asset.id === savedId);
+        }
+      } else {
+        onStatus(attachment.id, "uploading");
+        const body = new FormData();
+        body.append("files", attachment.data, attachment.name);
+        body.append("category", "通用");
+        body.append("importId", importId);
+        const result = await fetchJson<UploadFileResult>(url, { method: "POST", body, signal }).catch(async error => {
+          signal.throwIfAborted();
+          const saved = await reconcile().catch(() => null);
+          if (!saved?.files.length) throw error;
+          return saved;
+        });
+        file = result.files[0];
+        if (!file?.id) throw new Error(result.errors?.[0]?.error || "文件未保存，请重试");
+        attempt.received.set(attachment.id, file.id);
+      }
+      if (!file) throw new Error("找不到已上传的附件，请重新选择");
+      report(attachment.id, file);
     } catch (caught) {
-      failed += 1;
-      onStatus(attachment.id, "failed", caught instanceof Error ? caught.message : "上传失败");
+      signal.throwIfAborted();
+      failed++;
+      onStatus(attachment.id, "failed", researchFailure(caught, "未收到上传结果。重试会先核对已保存的附件。"));
+    }
+  }
+  // One list request per interval for all pending items. A slow parse must
+  // not start a research run that promises evidence it cannot read yet.
+  const deadline = Date.now() + 180_000;
+  while (waiting.size) {
+    signal.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error("附件仍在解析，稍后重试可继续查看进度，无需重新上传。");
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    signal.throwIfAborted();
+    const { files } = await fetchJson<UploadFileResult>(url, { signal, cache: "no-store" });
+    const byId = new Map(files.map(file => [file.id, file]));
+    for (const [fileId, id] of waiting) {
+      const file = byId.get(fileId);
+      if (!file) throw new Error("附件已移除，请重新选择");
+      report(id, file);
     }
   }
   return failed;
 }
 
-async function createResearchAttachmentProject(question: string): Promise<{ id: string }> {
+export async function createResearchAttachmentProject(question: string, requestId: string): Promise<{ id: string }> {
   const response = await fetchJson<{ project: { id: string } }>("/api/projects", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: `${truncateWithEllipsis(question, 30)} · 研究资料`, type: "general" }),
+    body: JSON.stringify({ requestId, name: `${truncateWithEllipsis(question, 30)} · 研究资料`, type: "general" }),
   });
   return response.project;
 }
@@ -95,62 +148,73 @@ export function useResearchLaunch() {
   const [error, setError] = useState<string | null>(null);
   const [attachmentStates, setAttachmentStates] = useState<ResearchAttachmentState[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const getAttempt = useResearchAttempt();
+  const active = useRef(false);
   const pendingDecisionRef = useRef<ResearchLaunchInput | null>(null);
   const lastInputRef = useRef<ResearchLaunchInput | null>(null);
 
   const launch = useCallback(async (input: ResearchLaunchInput): Promise<ResearchLaunchResult | null> => {
     const question = input.question.trim();
-    if (question.length < 3) return null;
+    if (question.length < 3 || active.current) return null;
+    const attempt = getAttempt(input);
+    active.current = true;
     lastInputRef.current = input;
     pendingDecisionRef.current = null;
     setError(null);
     setNotice(null);
     let projectId: string | null = null;
     try {
+      if (!input.attachments.length) setAttachmentStates([]);
       if (input.attachments.length > 0) {
         setPhase("uploading");
         setAttachmentStates(input.attachments.map((attachment) => ({ id: attachment.id, name: attachment.name, status: "uploading" as const })));
-        const project = await createResearchAttachmentProject(question);
-        projectId = project.id;
+        attempt.projectId ??= (await createResearchAttachmentProject(question, attempt.id)).id;
+        projectId = attempt.projectId;
         const failedCount = await uploadResearchAttachments(projectId, input.attachments, (id, status, fileError) => {
           setAttachmentStates((current) => current.map((item) => (item.id === id ? { ...item, status, error: fileError } : item)));
-        });
+        }, attempt);
         if (failedCount === input.attachments.length) {
           pendingDecisionRef.current = input;
           setPhase("awaiting_attachment_decision");
           return null;
         }
         if (failedCount > 0) {
-          setNotice(`${failedCount} 个附件上传失败，已使用其余 ${input.attachments.length - failedCount} 个附件继续。`);
+          setNotice(`${failedCount} 个附件暂不可用，已使用其余 ${input.attachments.length - failedCount} 个附件继续。`);
         }
       }
 
       setPhase("creating");
-      const workspace = (
+      attempt.controller.signal.throwIfAborted();
+      attempt.workspaceId ??= (
         await fetchJson<{ workspace: { id: string } }>("/api/research/workspaces", {
           method: "POST",
           body: JSON.stringify({
+            requestId: attempt.id,
             name: truncateWithEllipsis(question, 40),
             domainProfileKey: input.domainProfileKey,
             budgetProfile: input.budgetProfile,
             ...(projectId ? { projectId } : {}),
           }),
         })
-      ).workspace;
+      ).workspace.id;
+      attempt.controller.signal.throwIfAborted();
       const run = (
-        await fetchJson<{ run: { id: string } }>(`/api/research/workspaces/${workspace.id}/runs`, {
+        await fetchJson<{ run: { id: string } }>(`/api/research/workspaces/${attempt.workspaceId}/runs`, {
           method: "POST",
-          body: JSON.stringify({ question, budgetProfile: input.budgetProfile, commanderModel: input.commanderModel }),
+          body: JSON.stringify({ requestId: attempt.id, question, budgetProfile: input.budgetProfile, commanderModel: input.commanderModel }),
         })
       ).run;
       setPhase("done");
-      return { workspaceId: workspace.id, runId: run.id };
+      attempt.controller.abort();
+      return { workspaceId: attempt.workspaceId, runId: run.id };
     } catch (caught) {
       setPhase("error");
-      setError(caught instanceof Error ? caught.message : "研究创建失败，请重试");
+      setError(researchFailure(caught, "未收到确认。草稿已保留，请重试。"));
       return null;
+    } finally {
+      active.current = false;
     }
-  }, []);
+  }, [getAttempt]);
 
   const continueWithoutFiles = useCallback(async (): Promise<ResearchLaunchResult | null> => {
     const pending = pendingDecisionRef.current;

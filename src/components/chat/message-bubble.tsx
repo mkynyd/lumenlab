@@ -3,9 +3,10 @@
 import { MessageUI } from "./intelligent-ui/message-ui";
 import type { UISurface } from "@/lib/chat/intelligent-ui/catalog";
 import type { ChatUIStream } from "@/lib/chat/intelligent-ui/client-state";
-import { memo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { TaskList } from "iconoir-react";
 import {
+  GitBranch,
   GraduationCap,
   Lightbulb,
   Save,
@@ -25,6 +26,8 @@ import {
   isArtifactContentSavable,
   suggestArtifactTitle,
 } from "@/lib/artifacts/content";
+import { TableAnswer } from "./table-answer";
+import { tableRefs } from "@/lib/files/table-citation";
 import type { AgentSource } from "@/lib/agent/sources";
 import type { ArtifactDownload } from "@/lib/artifacts/download";
 import type { AssistantProcessTrace } from "@/lib/agent/assistant-process";
@@ -50,6 +53,7 @@ interface MessageBubbleProps {
   toolsUsed?: number;
   process?: AssistantProcessTrace;
   artifactDownloads?: ArtifactDownload[];
+  onBranch?: (messageId: string, trigger: HTMLElement) => void;
   onSaveArtifact?: (input: {
     messageId: string;
     title: string;
@@ -140,6 +144,7 @@ function MessageBubbleComponent({
   process,
   artifactDownloads,
   onSaveArtifact,
+  onBranch,
   onSkillFollowUp,
   intelligentUI,
   intelligentUIStream,
@@ -151,6 +156,7 @@ function MessageBubbleComponent({
   const [saving, setSaving] = useState(false);
   const isUser = role === "user";
   const isAssistant = role === "assistant";
+  const hasTable = useMemo(() => isAssistant && sources?.some(s => tableRefs(s).length), [isAssistant, sources]);
   const markdownRoot = useRef<HTMLDivElement>(null);
   const hasReasoning = Boolean(reasoningContent?.trim());
   const processRunning = isStreaming || process?.status === "running";
@@ -180,6 +186,7 @@ function MessageBubbleComponent({
   }
 
   if (!isUser && !isAssistant) return null;
+  const canBranch = !!onBranch && !!id && !!content.trim() && (!process || process.status === "completed");
   const canShowSave = canSaveArtifact && Boolean(onSaveArtifact && id);
 
   async function saveArtifact() {
@@ -202,8 +209,20 @@ function MessageBubbleComponent({
           streaming={isStreaming}
           getCopyContent={intelligentUI ? async () => (await import("@/lib/chat/intelligent-ui/static-markdown")).materializeIntelligentUI(content, intelligentUI) : undefined}
           markdownRoot={markdownRoot}
-          actions={isAssistant && !isStreaming && (canShowSave || process?.modelUsage || sources?.length) ? (
+          actions={isAssistant && !isStreaming && (canShowSave || canBranch || process?.modelUsage || sources?.length) ? (
             <>
+              {canBranch && (
+                <button
+                  type="button"
+                  onClick={event => onBranch(id, event.currentTarget)}
+                  className={messageActionClass}
+                  title="从这里分支讨论"
+                  aria-label="从这里分支讨论"
+                  aria-haspopup="dialog"
+                >
+                  <GitBranch size={17} aria-hidden />
+                </button>
+              )}
               {canShowSave && (
                 <button
                   type="button"
@@ -244,7 +263,9 @@ function MessageBubbleComponent({
                 : "w-full"
             )}
           >
-            {content ? (
+            {content && hasTable && !isStreaming && sources ? (
+              <TableAnswer content={content} sources={sources} className={cn(styles.prose, "message-bubble-wide")} />
+            ) : content ? (
               <MarkdownContent
                 className={cn(styles.prose, "message-bubble-wide")}
                 content={content}
@@ -362,6 +383,7 @@ export const MessageBubble = memo(
       previous.toolsUsed === next.toolsUsed &&
       previous.process === next.process &&
       previous.artifactDownloads === next.artifactDownloads &&
+      previous.onBranch === next.onBranch &&
       previous.onSaveArtifact === next.onSaveArtifact &&
       previous.onSkillFollowUp === next.onSkillFollowUp
     );

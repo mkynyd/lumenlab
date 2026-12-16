@@ -64,6 +64,23 @@ describe("prefetchProjectMaterialForQuickTask", () => {
     expect(result.context).toContain("第二章 威胁建模");
   });
 
+  it("counts image-only material only when the correct original is present", async () => {
+    const request = { userId: "user", projectId: "project", selectedFileIds: ["image"], prompt: "整理讲义" };
+    const run = (attachedImageIds: string[]) => {
+      vi.mocked(prisma.fileAsset.findMany).mockResolvedValueOnce([{
+        id: "image", originalName: "电路.png", status: "partial", mimeType: "image/png",
+        textContent: "", enhancementStatus: "none", enhancedContent: null, processingMetadata: {},
+      }] as never);
+      return prefetchProjectMaterialForQuickTask({ ...request, attachedImageIds });
+    };
+    expect((await run([])).status).toBe("selected_unreadable");
+    expect((await run(["other"])).status).toBe("selected_unreadable");
+    expect(await run(["image"])).toMatchObject({
+      status: "ok", readableFileCount: 1, unreadFileCount: 0, context: expect.stringContaining("已附原图"),
+      sources: [expect.objectContaining({ fileAssetId: "image", coverage: "partial" })],
+    });
+  });
+
   it("returns a deterministic error when selected files are not readable", async () => {
     vi.mocked(prisma.fileAsset.findMany).mockResolvedValueOnce([
       {

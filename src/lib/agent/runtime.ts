@@ -54,6 +54,8 @@ import {
 import { requestsDirectWord, WordDeliveryError } from "./loop/word-delivery";
 import { createPrismaToolRunner } from "@/lib/agent/tools/tool-runner";
 import { PrismaToolExecutionAdapter } from "@/lib/agent/persistence/prisma-tool-execution-adapter";
+import { inlineStudyRequest, learningGuidance, learningIntent, singleDiagramQuestion, subjectGuidance } from "@/lib/agent/learning-intent";
+import { learningReview } from "@/lib/agent/exercise-review";
 import { routeSkill } from "@/lib/agent/skill-router";
 import {
   checkContextBudget,
@@ -64,7 +66,9 @@ import {
 import {
   compressHistory,
   buildCompressedMessages,
-  DEFAULT_PROTECTED_WINDOW,
+  summaryContent,
+  compressionIds,
+  isHistorySummary,
 } from "@/lib/chat/compression";
 import { effectiveWebSearchActive } from "@/lib/chat/model-capabilities";
 import { conversationBootstrapTitle } from "@/lib/conversation-title";
@@ -80,6 +84,7 @@ import { skillRegistry } from "@/lib/agent/skill-registry";
 import { toolRegistry } from "@/lib/agent/tool-registry";
 import { sanitizeModelText } from "@/lib/agent/tool-call-parser";
 import { recordAuditEvent } from "@/lib/agent/audit-log";
+import { loadMaterialAvailability, availabilityNotice } from "@/lib/rag/material-availability";
 import { aggregateSources, type AgentSource } from "@/lib/agent/sources";
 import type { AgentEvent, ToolMetadata } from "@/lib/agent/types";
 import { resolveAgentRuntimeMode } from "@/lib/agent/runtime-mode";
@@ -125,8 +130,8 @@ function shouldPreInject(route: { source: string; confidence: number }): boolean
  * 渐进披露：这里只给“技能名 + 一句适用说明”，完整 instructions 仍由
  * skill.activate 返回；没有目录时模型只能看到枚举 id，无法可靠自动选择。
  */
-function buildSkillCatalogPrompt() {
-  const skills = skillRegistry.list().filter((skill) => skill.description?.trim());
+function buildSkillCatalogPrompt(include?: readonly string[]) {
+  const skills = skillRegistry.list().filter((skill) => skill.description?.trim() && (!include || include.includes(skill.skillId)));
   if (skills.length === 0) return "";
   const lines = skills.slice(0, 24).map((skill) => {
     const name = skill.displayName
@@ -426,18 +431,60 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   let contextNotice: string | null = null;
   let retrievalSources: AgentSource[] = [];
   let imageSources: AgentSource[] = [];
+  let namedImage: string | undefined;
   let projectRetrievalAttempted = false;
+  let scopeSummary = "";
+  const teachingRequest = isQuickTask ? (hiddenPrompt || message) : message;
+  const intent = input.isolatedTurn ? null : learningIntent(teachingRequest);
+  let directLookup = false;
   let quickTaskMaterialContext = "";
   let quickTaskMaterialSources: AgentSource[] = [];
   const projectMaterialQuickTask = Boolean(
     project && isQuickTask && materialScope !== "none"
   );
 
+  // 任务 05.3—05.5：项目图片按引用直接进入本次请求——选中必达，未选时
+  // 按文件名/描述匹配少量候选，整库快捷任务显式覆盖说明；不调用任何
+  // 独立图像解析。图片 Buffer 只在请求内存在，持久化归 08。
+  if (project && !skipProjectMaterials) {
+    try {
+      const uploads = effectiveAttachments.filter(item => item.mimeType.startsWith("image/"));
+      const projectMedia = await resolveProjectMediaContext({
+        userId,
+        projectId: project.id,
+        selectedFiles,
+        maxCount: Math.max(0, MAX_MEDIA_IMAGES - uploads.length),
+        maxBytes: Math.max(0, MAX_MEDIA_BYTES - uploads.reduce((sum, item) => sum + item.size, 0)),
+        prompt: message,
+        // isolatedTurn 不触发按名匹配的项目图片：Research 阶段的视觉输入只来自
+        // 显式传入的附件（visual evidence），通用匹配只会把无关图片字节带进终审。
+        includeProjectImages: !input.isolatedTurn && shouldUseProjectContext(
+          effectivePrompt,
+          uniqueFileIds,
+          isQuickTask
+        ),
+        wholeCorpus:
+          !input.isolatedTurn && projectMaterialQuickTask && materialScope === "project-corpus",
+      });
+      imageSources = projectMedia.sources;
+      namedImage = projectMedia.namedImage;
+      if (projectMedia.attachments.length > 0) {
+        effectiveAttachments = [...effectiveAttachments, ...projectMedia.attachments];
+      }
+      if (projectMedia.coverageNote) {
+        effectivePrompt = `${effectivePrompt}\n\n【项目图片覆盖说明】${projectMedia.coverageNote}`;
+      }
+    } catch (error) {
+      logger.warn("project media context failed", { error: String(error) });
+    }
+  }
+
   if (projectMaterialQuickTask && project) {
     const prefetch = await prefetchProjectMaterialForQuickTask({
       userId,
       projectId: project.id,
       selectedFileIds: uniqueFileIds,
+      attachedImageIds: imageSources.flatMap(source => source.fileId ? [source.fileId] : []),
       prompt: effectivePrompt,
     });
     if (prefetch.status !== "ok") {
@@ -468,66 +515,46 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     });
   }
 
-  // 任务 05.3—05.5：项目图片按引用直接进入本次请求——选中必达，未选时
-  // 按文件名/描述匹配少量候选，整库快捷任务显式覆盖说明；不调用任何
-  // 独立图像解析。图片 Buffer 只在请求内存在，持久化归 08。
-  if (project && !skipProjectMaterials) {
-    try {
-      const uploads = effectiveAttachments.filter(item => item.mimeType.startsWith("image/"));
-      const projectMedia = await resolveProjectMediaContext({
-        userId,
-        projectId: project.id,
-        selectedFiles,
-        maxCount: Math.max(0, MAX_MEDIA_IMAGES - uploads.length),
-        maxBytes: Math.max(0, MAX_MEDIA_BYTES - uploads.reduce((sum, item) => sum + item.size, 0)),
-        prompt: message,
-        // isolatedTurn 不触发按名匹配的项目图片：Research 阶段的视觉输入只来自
-        // 显式传入的附件（visual evidence），通用匹配只会把无关图片字节带进终审。
-        includeProjectImages: !input.isolatedTurn && shouldUseProjectContext(
-          effectivePrompt,
-          uniqueFileIds,
-          isQuickTask
-        ),
-        wholeCorpus:
-          !input.isolatedTurn && projectMaterialQuickTask && materialScope === "project-corpus",
-      });
-      imageSources = projectMedia.sources;
-      if (projectMedia.attachments.length > 0) {
-        effectiveAttachments = [...effectiveAttachments, ...projectMedia.attachments];
-      }
-      if (projectMedia.coverageNote) {
-        effectivePrompt = `${effectivePrompt}\n\n【项目图片覆盖说明】${projectMedia.coverageNote}`;
-      }
-    } catch (error) {
-      logger.warn("project media context failed", { error: String(error) });
-    }
-  }
-
   if (project && !isQuickTask && !input.isolatedTurn) {
-
-    if (shouldUseProjectContext(effectivePrompt, uniqueFileIds, isQuickTask)) {
+    const simpleTurn = !input.durable?.continuationMessages?.length && !manualWebSearchActive &&
+      !manualSkillId && !hiddenPrompt && message.length <= 200;
+    const plainRequest = simpleTurn && !effectiveAttachments.length;
+    const inlineStudy = plainRequest && inlineStudyRequest(intent, message);
+    if (simpleTurn && namedImage && effectiveAttachments.length === 1 &&
+        !intent && singleDiagramQuestion(message, namedImage)) {
+      directLookup = true;
       projectRetrievalAttempted = true;
+    } else if (inlineStudy || shouldUseProjectContext(effectivePrompt, uniqueFileIds, isQuickTask)) {
+      projectRetrievalAttempted = true;
+      const scope = await loadMaterialAvailability(userId, project.id, uniqueFileIds);
+      scopeSummary = `${scope.selected ? "已选" : "项目"}资料可读 ${scope.ready}/${scope.total} 份。`;
       const retrieval = await retrieveProjectContext({
         userId,
         projectId: project.id,
         selectedFileIds: uniqueFileIds,
         query: effectivePrompt,
         maxChars: isCorpusWideTask(effectivePrompt) ? 180_000 : 60_000,
-        forceProjectContext: isQuickTask,
+        forceProjectContext: inlineStudy,
+        ...(inlineStudy && { preferCompleteText: true }),
         loadQueryEmbedding: async () => {
           try {
             const bailianKey = await getProviderApiKey(userId, "bailian");
-            return await embedQuery(effectivePrompt, bailianKey);
+            return await embedQuery(effectivePrompt, bailianKey, { userId, projectId: project.id });
           } catch {
             return undefined;
           }
         },
       });
+      const simpleLookup = !intent &&
+        (retrieval.debug.path === "complete_location_lookup" || retrieval.debug.strategy === "table_comparison") &&
+        !/生成|整理|导入|下载|导出|保存|绘[制图]|作图|画[一幅图]|[柱折饼]状?图|图表|解释|分析|推导|练习|出题|对比|联网|搜索网页|更新|创建|删除|重命名|总结|报告|实验|word|docx|excel|ppt|xlsx|latex|pdf\s*文件/i.test(message);
+      directLookup = plainRequest && (simpleLookup || (inlineStudy && retrieval.debug.path === "complete_study_text"));
       reviewSources = retrieval.reviewSources ?? [];
       completePageContext = !retrieval.truncated && reviewSources.length > 0 &&
         reviewSources.length === retrieval.debug.candidateFileCount;
       retrievedContext = retrieval.context;
       contextNotice = [
+        availabilityNotice(scope),
         retrieval.notice,
         retrieval.truncated ? "资料有节选或省略，不能声称已逐页读完。" : null,
       ].filter(Boolean).join(" ") || null;
@@ -536,6 +563,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         title: source.title,
         fileId: source.fileAssetId,
         snippet: source.snippet,
+        ...(source.metadata && { metadata: source.metadata }),
       }));
       logger.debug("project context retrieval", { debug: retrieval.debug });
     }
@@ -614,8 +642,9 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   webSearchActive =
     manualWebSearchActive ||
     (agentOrchestratorEnabled && skillRoute.webAccessRecommended);
+  if (webSearchActive || skillRoute.source === "manual" && skillRoute.activeSkillId) directLookup = false;
   const planningEnabled =
-    agentOrchestratorEnabled &&
+    !directLookup && agentOrchestratorEnabled &&
     (skillRoute.profile === "research" || skillRoute.profile === "workflow");
   if (webSearchActive) {
     effectivePrompt = prependCurrentTimeContext(effectivePrompt);
@@ -639,7 +668,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     }
   }
 
-  const uiMessageId = input.durable?.intelligentUI && !input.isolatedTurn
+  const exercise = learningReview(intent, teachingRequest);
+  const uiMessageId = input.durable?.intelligentUI && !input.isolatedTurn && !exercise?.hidden
     ? input.durable.assistantMessageId : undefined;
   if (uiMessageId) {
     systemPrompt += `\n\n${INTELLIGENT_UI_PROMPT}`;
@@ -671,8 +701,9 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   // Skill 预注入（渐进披露优化）:
   // 低置信度时不强行选技能，但先给模型一份短目录，让它自己调用
   // skill.activate；高置信度或手动选择才在首轮前直接注入完整 instructions。
-  if (!input.isolatedTurn && !skillOff) {
-    const skillCatalog = buildSkillCatalogPrompt();
+  if (!input.isolatedTurn && !skillOff && !conversation.skillDisabled && !isQuickTask && !directLookup) {
+    const shortlist = intent ? [skillRoute.activeSkillId, "docx", "pdf", "xlsx", "pptx"].filter((id): id is string => !!id) : undefined;
+    const skillCatalog = buildSkillCatalogPrompt(shortlist);
     if (skillCatalog) systemPrompt = `${systemPrompt}\n\n${skillCatalog}`;
   }
   if (skillRoute.activeSkillId && shouldPreInject(skillRoute)) {
@@ -680,6 +711,10 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     if (activeSkill?.instructions) {
       systemPrompt = `${systemPrompt}\n\n<skill_content name="${activeSkill.skillId}">\n${activeSkill.instructions}\n</skill_content>`;
     }
+  }
+  if (!input.isolatedTurn) {
+    const instruction = [subjectGuidance(teachingRequest), learningGuidance(intent, teachingRequest)].filter(Boolean).join("\n");
+    if (instruction) systemPrompt += "\n\n" + instruction;
   }
   if (planningEnabled) {
     systemPrompt = `${systemPrompt}\n\n【任务计划】系统已发布本次任务的简短公开计划。仅在阶段发生变化时调用 plan.update，更新 1–6 条用户可见步骤；不要写入分析过程、隐藏提示或敏感内容，也不要附加 reason。步骤标题只能使用：明确研究问题与边界、明确交付目标与约束、收集可核验的资料、比较证据并形成结论、核验引用与不确定性、准备所需资料与操作、执行并记录关键结果、检查结果与下一步。计划交给执行时不应留待定项：每步须有可验证的完成判据；可查证的事实先探索再问，偏好类问题早问并给 2–4 个互斥选项与推荐默认。`;
@@ -689,7 +724,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   }
 
   // 任务 05：附件不再触发强制路由；modelLock 只读兼容旧会话，新会话不写锁。
-  const semesterReview = project && reviewSources.length ? createSemesterReview({
+  const semesterReview = project && reviewSources.length && intent !== "practice" && intent !== "first_hint" ? createSemesterReview({
     userId, projectId: project.id, conversationId: conversation.id, agentExecutionId: input.durable?.executionId,
   }, [message, hiddenPrompt].filter(Boolean).join("\n"), reviewSources) : undefined;
   if (semesterReview) systemPrompt += "\n\n" + semesterReview.checklist;
@@ -702,7 +737,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   // Build the active tool allowlist from the real tool registry.
   // isolatedTurn（Research 结构化阶段）：prompt 合同明确「不联网，不调用工具」，
   // 且项目工具 schema/前奏检索只会污染阶段输出并烧预算——工具面置空。
-  const activeTools = input.isolatedTurn
+  const activeTools = input.isolatedTurn || directLookup
     ? []
     : isQuickTask
     ? buildAllowedTools({
@@ -788,8 +823,8 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
     emitAgentEvent({
       type: "capability_explained",
       capability: "retrieval",
-      title: "已检索相关资料",
-      reason: `为了让回答可核验，我检索了与当前问题相关的${sourceLabel}。`,
+      title: sourceCount ? "已检索资料" : "未找到相关来源",
+      reason: scopeSummary || `本次检索范围为${sourceLabel}。`,
       detail:
         sourceCount > 0
           ? `已纳入 ${sourceCount} 条可引用来源。`
@@ -932,7 +967,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   const currentImageAttachments = effectiveAttachments.filter((attachment) =>
     attachment.mimeType.startsWith("image/")
   );
-  const historyMedia = input.isolatedTurn
+  const historyMedia = input.isolatedTurn || (directLookup && namedImage)
     ? { attachments: [], note: null as string | null }
     : await resolveConversationMediaContext({
         history,
@@ -965,7 +1000,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
   ], Infinity);
   if (initialSources.length) emitAgentEvent({ type: "sources_updated", sources: initialSources });
   if (projectMaterialQuickTask || projectRetrievalAttempted) explainRetrieval(initialSources.length);
-  if (agentOrchestratorEnabled && !isQuickTask && !input.isolatedTurn) {
+  if (agentOrchestratorEnabled && !isQuickTask && !input.isolatedTurn && !directLookup) {
     // A resumed v2 turn already contains the approved tool call and its durable
     // output. Re-running the deterministic prelude here could repeat a side
     // effect before the provider even sees that output.
@@ -1075,28 +1110,19 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         ...input.durable.continuationMessages,
       ]
     : [{ role: "user", content: contextualUserMessage }];
-  const legacyMessages: DeepSeekMessage[] = [
-    { role: "system", content: systemPrompt },
-    ...history.map((m) => ({ role: m.role, content: m.content })),
-    ...currentTurnMessages,
-  ];
-  const experimentalBaseMessages: DeepSeekMessage[] = [
-    { role: "system", content: systemPrompt },
-    ...history.map((m) => ({ role: m.role, content: m.content })),
-    { role: "user", content: promptWithNotice },
-  ];
-  type StringMessage = { role: string; content: string };
-  const stringMessages =
-    (cacheExperiments.adaptivePromptOrdering.enabled && !input.durable?.continuationMessages?.length
-      ? reorderMessagesForCache(
-          experimentalBaseMessages as unknown as StringMessage[],
-          systemPrompt,
-          retrievedContext,
-          cacheExperiments.adaptivePromptOrdering
-        )
-      : legacyMessages) as unknown as StringMessage[];
+  function withHistory(past: Pick<DeepSeekMessage, "role" | "content">[]) {
+    const preamble = { role: "system", content: systemPrompt };
+    const previous = past.map(({ role, content }) => ({ role, content }));
+    if (cacheExperiments.adaptivePromptOrdering.enabled && !input.durable?.continuationMessages?.length) {
+      return reorderMessagesForCache(
+        [preamble, ...previous, { role: "user", content: promptWithNotice }] as { role: string; content: string }[],
+        systemPrompt, retrievedContext, cacheExperiments.adaptivePromptOrdering
+      ) as DeepSeekMessage[];
+    }
+    return [preamble, ...previous, ...currentTurnMessages];
+  }
 
-  let messages: DeepSeekMessage[] = stringMessages as DeepSeekMessage[];
+  let messages = withHistory([...history.filter(isHistorySummary), ...history.filter(m => !isHistorySummary(m))]);
 
   // 上下文窗口预算检查与自动压缩
   const budgetCheck = checkContextBudget(messages);
@@ -1111,38 +1137,20 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
 
   if (budgetCheck.status === "compress" || budgetCheck.status === "overflow") {
     try {
-      const compressionApiKey = (await getTextCompletionAccess(userId)).apiKey;
-      const compressionResult = await compressHistory({
-        apiKey: compressionApiKey,
-        messages,
-      });
+      const messageIds = compressionIds(history);
+      const compressionResult = messageIds.length ? await compressHistory({
+        apiKey: (await getTextCompletionAccess(userId)).apiKey,
+        usageScope: { userId, conversationId: conversation.id, projectId: project?.id },
+        messages: history,
+      }) : null;
       if (compressionResult) {
-        const summaryMessage = await conversationPersistence.createContextSummary({
+        await conversationPersistence.createContextSummary({
           conversationId: conversation.id,
-          content: `【此前对话压缩上下文】\n${compressionResult.summary}\n\n请在后续回答中继承这些事实与约束。`,
+          content: summaryContent(compressionResult.summary),
           compressedCount: compressionResult.compressedCount,
+          messageIds,
         });
-        // 把已进入摘要的旧消息在库中标记为 replaced,后续 loadHistory 不再加载。
-        // compressHistory 的输入是 systemPrompt + history + 当前用户消息,
-        // 当前用户消息永远落在受保护尾部,所以可压缩的都是 history 中的旧对话。
-        const historyDialogue = history.filter(
-          (m) => m.role === "user" || m.role === "assistant"
-        );
-        const compressibleCount = Math.max(
-          0,
-          historyDialogue.length + 1 - DEFAULT_PROTECTED_WINDOW * 2
-        );
-        await conversationPersistence.markMessagesCompressed({
-          conversationId: conversation.id,
-          messageIds: historyDialogue
-            .slice(0, compressibleCount)
-            .map((m) => m.id),
-          replacedBySummaryId: summaryMessage.id,
-        });
-        messages = buildCompressedMessages(
-          messages,
-          compressionResult.summary
-        ) as DeepSeekMessage[];
+        messages = withHistory(buildCompressedMessages(history, compressionResult.summary));
         const reCheck = checkContextBudget(messages);
         emitAgentEvent({
           type: "context_budget_compressed",
@@ -1163,10 +1171,13 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             "上下文过长，请新建对话或输入 /compact 压缩历史"
           );
         }
+      } else if (budgetCheck.status === "overflow") {
+        emitAgentEvent({ type: "context_budget_overflow", tokens: budgetCheck.tokens, budget: budgetCheck.budget, ratio: budgetCheck.ratio });
+        throw new AgentRuntimeError(400, "本轮内容超过上下文上限，请缩小资料范围或分段提问");
       }
     } catch (err) {
       if (err instanceof AgentRuntimeError) throw err;
-      logger.error("上下文压缩失败", { error: String(err) });
+      logger.error("上下文压缩失败", { conversationId: conversation.id });
       if (budgetCheck.status === "overflow") {
         emitAgentEvent({
           type: "context_budget_overflow",
@@ -1320,6 +1331,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
             reasoningEffort,
             activeTools: roundTools,
             ...(directWord && { directWord }),
+            ...(exercise?.hidden && { withholdSolutions: true }),
             ...(longReview && { longReview }),
             ...(semesterReview?.reviewTableOnly && { reviewTableOnly: true }),
             messages: streamResult.requestMessages,
@@ -1333,6 +1345,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
               runId,
               agentExecutionId: input.durable?.executionId,
               ...(semesterReview && { reviewDraft: semesterReview.reviewDraft }),
+              ...(exercise && { reviewDraft: exercise.reviewDraft }),
               sessionApprovals,
             },
             signal: input.signal,

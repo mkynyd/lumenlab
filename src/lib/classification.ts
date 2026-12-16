@@ -20,6 +20,7 @@ import {
   type ProjectPromptSchema,
 } from "@/lib/ai/profile-schemas";
 import { skillRegistry } from "@/lib/agent/skill-registry";
+import type { BackgroundScope } from "@/lib/models/background-usage";
 import { createTextMessage } from "@/lib/deepseek";
 import { modelForTask } from "@/lib/models/task-routing";
 
@@ -30,7 +31,8 @@ import { modelForTask } from "@/lib/models/task-routing";
 export async function generateProjectPrompt(
   userInput: string,
   mode: string,
-  apiKey: string
+  apiKey: string,
+  usageScope: BackgroundScope
 ): Promise<string> {
   const modeLabel =
     mode === "experiment" ? "实验/实践" :
@@ -58,6 +60,7 @@ ${JSON.stringify(PROJECT_PROMPT_SCHEMA_JSON, null, 2)}
 - 只写用户明确说过的要求：must_include / must_avoid / overrides / confirmed_goals 均须来源于用户原话；不得把模型推测或通用最佳实践写成长期规则`;
 
   const text = await createTextMessage(apiKey, {
+    usageScope,
     model: modelForTask("intent"),
     maxTokens: 800,
     temperature: 0.2,
@@ -86,7 +89,8 @@ export async function generateUserProfilePrompt(
   nickname: string,
   profession: string,
   details: string,
-  apiKey: string
+  apiKey: string,
+  usageScope: BackgroundScope
 ): Promise<string> {
   const systemPrompt = `你是一个用户画像助手。根据用户提供的信息，生成结构化的用户画像配置。
 
@@ -106,6 +110,7 @@ ${JSON.stringify(USER_PROFILE_SCHEMA_JSON, null, 2)}
 - constraints: 根据用户描述推断约束条件`;
 
   const text = await createTextMessage(apiKey, {
+    usageScope,
     model: modelForTask("intent"),
     maxTokens: 400,
     temperature: 0.2,
@@ -133,9 +138,11 @@ ${JSON.stringify(USER_PROFILE_SCHEMA_JSON, null, 2)}
 export async function generateQuickActions(
   userInput: string,
   mode: string,
-  apiKey: string
+  apiKey: string,
+  usageScope: BackgroundScope
 ): Promise<Array<{ title: string; prompt: string }>> {
   const text = await createTextMessage(apiKey, {
+    usageScope,
     model: modelForTask("intent"),
     maxTokens: 400,
     temperature: 0.3,

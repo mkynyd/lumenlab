@@ -17,7 +17,7 @@ let profileId: string;
 beforeAll(async () => {
   const profile = await prisma.credentialProfile.create({ data: {
     externalId: prefix, name: "Phone auth test", status: "active",
-    credentials: { create: { externalId: prefix, provider: "deepseek", encryptedKey: "integration-placeholder", keyPrefix: "test", validatedAt: new Date() } },
+    credentials: { create: { externalId: prefix, provider: "bailian", encryptedKey: "integration-placeholder", keyPrefix: "test", validatedAt: new Date() } },
   } });
   profileId = profile.id;
 });

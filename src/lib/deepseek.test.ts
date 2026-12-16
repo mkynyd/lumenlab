@@ -7,6 +7,9 @@ import {
   mapDeepSeekModel,
 } from "@/lib/deepseek";
 
+const usageCreate = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db", () => ({ prisma: { modelUsageRecord: { create: usageCreate } } }));
+
 describe("mapDeepSeekModel", () => {
   it("upgrades legacy and unknown ids to the active Responses model", () => {
     expect(mapDeepSeekModel("deepseek-v4-flash-vision-exp")).toBe(
@@ -47,6 +50,7 @@ describe("non-streaming Responses calls", () => {
 
     await expect(
       createTextMessage("sk-test", {
+        usageScope: { userId: "test-user" },
         model: "deepseek-v4-flash",
         system: "系统提示",
         prompt: "生成标题",
@@ -55,6 +59,10 @@ describe("non-streaming Responses calls", () => {
       })
     ).resolves.toBe("标题结果");
 
+    expect(usageCreate).toHaveBeenCalledWith({ data: expect.objectContaining({
+      userId: "test-user", providerRequestId: "resp-1", callRole: "auxiliary",
+      usageSource: "unknown", costMicros: null, status: "completed",
+    }) });
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/responses");
@@ -107,6 +115,7 @@ describe("non-streaming Responses calls", () => {
     );
 
     const result = await completeChat("sk-test", {
+      usageScope: { userId: "test-user" },
       model: "deepseek-v4-pro",
       messages: [
         { role: "system", content: "系统" },
@@ -149,6 +158,7 @@ describe("non-streaming Responses calls", () => {
     );
 
     const failure = await createTextMessage("bad-key", {
+      usageScope: { userId: "test-user" },
       system: "系统",
       prompt: "问题",
     }).catch((error: unknown) => error);
@@ -170,6 +180,7 @@ describe("non-streaming Responses calls", () => {
       new Response(JSON.stringify(payload), { status: 200 })
     );
     const failure = await completeChat("sk-test", {
+      usageScope: { userId: "test-user" },
       model: "deepseek-flash",
       messages: [{ role: "user", content: "问题" }],
     }).catch((error: unknown) => error);

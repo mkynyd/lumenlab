@@ -19,8 +19,9 @@ export interface EffectiveSkillDiscovery extends DiscoveryResult {
   overrides: Array<{ skillId: string; activeSource: SkillLayerSource; overriddenSources: SkillLayerSource[] }>;
 }
 
-export function bundledSkillsDirectory(): string {
-  return path.join(process.cwd(), ".lumenlab", "skills");
+export function bundledSkillsDirectory(base = /* turbopackIgnore: true */ process.cwd()): string {
+  const release = path.join(base, ".next", "bundled-skills");
+  return fs.existsSync(path.join(release, "INDEX.md")) ? release : path.join(base, ".lumenlab", "skills");
 }
 
 export function managedSkillsDirectory(): string | null {

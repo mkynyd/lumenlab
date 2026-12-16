@@ -1,18 +1,13 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import crypto from "crypto";
-import { startFileParseBatch } from "@/lib/files/parse-job";
-import { uploadFileBuffer } from "@/lib/storage/object-storage";
+import { randomUUID } from "node:crypto";
+import { startImportBatch } from "@/lib/document-pipeline/job-runner";
+import { findSavedImport, ImportConflict, projectFileSelect, projectFileSummary, saveProjectImport } from "@/lib/files/project-import";
 import { FILE_CATEGORIES, type FileCategory } from "@/lib/file-categories";
 import { logger } from "@/lib/logger";
 import { checkRateLimit, RateLimits } from "@/lib/rate-limit";
-import {
-  extensionOf,
-  getMimeTypeForExtension,
-  validateUploadBatch,
-  validateUploadFile,
-} from "@/lib/files/file-upload-policy";
+import { validateUploadBatch } from "@/lib/files/allowed-extensions";
 
 function isFileCategory(value: unknown): value is FileCategory {
   return (
@@ -52,25 +47,18 @@ export async function GET(
     return NextResponse.json({ error: "项目不存在" }, { status: 404 });
   }
 
+  const requestId = new URL(request.url).searchParams.get("importId");
+  if (requestId) {
+    const result = await findSavedImport(session.user.id, projectId, requestId);
+    return result ? NextResponse.json(result) : NextResponse.json({ error: "尚未收到这批资料" }, { status: 404 });
+  }
   const files = await prisma.fileAsset.findMany({
     where: { projectId, userId: session.user.id },
-    orderBy: { createdAt: "desc" },
-    select: {
-      id: true,
-      filename: true,
-      originalName: true,
-      mimeType: true,
-      size: true,
-      status: true,
-      enhancementStatus: true,
-      processingMetadata: true,
-      category: true,
-      categoryConfidence: true,
-      createdAt: true,
-    },
+    orderBy: [{ createdAt: "desc" }, { importIndex: "asc" }],
+    select: projectFileSelect,
   });
 
-  return NextResponse.json({ files });
+  return NextResponse.json({ files: files.map(projectFileSummary) });
 }
 
 export async function POST(
@@ -118,7 +106,10 @@ export async function POST(
       return NextResponse.json({ error: "请选择文件" }, { status: 400 });
     }
 
-    const batchCheck = validateUploadBatch(rawFiles as File[]);
+    if (!rawFiles.every(isUploadFile)) {
+      return NextResponse.json({ error: "无效的文件" }, { status: 400 });
+    }
+    const batchCheck = validateUploadBatch(rawFiles);
     if (!batchCheck.ok) {
       return NextResponse.json({ error: batchCheck.error }, { status: 400 });
     }
@@ -135,136 +126,20 @@ export async function POST(
       );
     }
 
-    const results: Array<{
-      success: boolean;
-      file?: Record<string, unknown>;
-      error?: string;
-      originalName?: string;
-      note?: string;
-    }> = [];
-
-    for (const file of rawFiles) {
-      try {
-        if (!isUploadFile(file) || !file.name) {
-          results.push({ success: false, error: "无效的文件" });
-          continue;
-        }
-
-        const originalName = file.name;
-        const fileError = validateUploadFile(file);
-        if (fileError) {
-          results.push({
-            success: false,
-            originalName,
-            error: fileError,
-          });
-          continue;
-        }
-
-        const ext = extensionOf(originalName);
-        const fileId = crypto.randomUUID();
-        const mimeType =
-          getMimeTypeForExtension(ext) ||
-          file.type ||
-          "application/octet-stream";
-
-        const buffer = Buffer.from(await file.arrayBuffer());
-        const stored = await uploadFileBuffer({
-          userId: session.user.id,
-          projectId,
-          fileId,
-          originalName,
-          mimeType,
-          buffer,
-        });
-
-        // 任务 05：图片不走解析队列——保存与校验完成即为可用，原图由所选
-        // 多模态模型直接消费，不做独立 OCR/图片摘要。
-        const isDirectImage = mimeType.startsWith("image/");
-        const fileAsset = await prisma.fileAsset.create({
-          data: {
-            id: fileId,
-            userId: session.user.id,
-            projectId,
-            filename: stored.filename,
-            originalName,
-            mimeType,
-            size: file.size,
-            storageProvider: stored.provider,
-            storagePath: stored.key,
-            textContent: null,
-            status: isDirectImage ? "parsed" : "parsing",
-            category: pendingCategory,
-            categoryConfidence: 1,
-            processingMetadata: isDirectImage
-              ? {
-                  parsingStage: "complete",
-                  parsingStageLabel: "图片已就绪",
-                  mediaReady: true,
-                  parser: "direct-image",
-                  queuedAt: new Date().toISOString(),
-                }
-              : {
-                  parsingStage: "converting",
-                  parsingStageLabel: "转换格式中",
-                  queuedAt: new Date().toISOString(),
-                },
-          },
-        });
-
-        results.push({
-          success: true,
-          file: {
-            id: fileAsset.id,
-            filename: fileAsset.filename,
-            originalName: fileAsset.originalName,
-            mimeType: fileAsset.mimeType,
-            size: fileAsset.size,
-            status: fileAsset.status,
-            enhancementStatus: fileAsset.enhancementStatus,
-            processingMetadata: fileAsset.processingMetadata,
-            category: fileAsset.category,
-            categoryConfidence: fileAsset.categoryConfidence,
-            createdAt: fileAsset.createdAt,
-          },
-          note: isDirectImage ? "图片已就绪，可直接提问" : "文件已进入解析队列",
-        });
-      } catch (fileErr) {
-        logger.error("文件上传失败", { error: String(fileErr) });
-        results.push({
-          success: false,
-          originalName: (file as File)?.name || "未知文件",
-          error: "文件保存失败",
-        });
-      }
+    const requestId = formData.get("importId") ?? request.headers?.get("Idempotency-Key") ?? randomUUID();
+    if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(requestId)) {
+      return NextResponse.json({ error: "无效的导入标识" }, { status: 400 });
     }
-
-    const succeeded = results.filter((r) => r.success);
-    const failed = results.flatMap((result, index) => result.success ? [] : [{ index, name: result.originalName, error: result.error }]);
-    const queuedFileIds = succeeded
-      .map((r) => r.file?.id)
-      .filter((id): id is string => typeof id === "string");
-    if (queuedFileIds.length > 0) {
-      startFileParseBatch({
-        userId: session.user.id,
-        fileIds: queuedFileIds,
-      });
-    }
-
-    return NextResponse.json(
-      {
-        files: succeeded.map((r) => r.file),
-        errors: failed,
-        summary: {
-          total: results.length,
-          succeeded: succeeded.length,
-          failed: failed.length,
-        },
-      },
-      { status: succeeded.length > 0 ? 201 : 400 }
-    );
+    const result = await saveProjectImport({
+      userId: session.user.id, projectId, files: rawFiles, category: pendingCategory, requestId,
+    });
+    if (result.files.length) startImportBatch(result.importBatchId);
+    return NextResponse.json(result, { status: result.files.length ? (result.replayed ? 200 : 201) : 400 });
   } catch (err) {
-    logger.error("文件上传失败", { error: String(err) });
+    if (err instanceof ImportConflict) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    logger.error("项目资料上传失败", { projectId });
     return NextResponse.json(
       { error: "文件上传失败，请稍后重试" },
       { status: 500 }

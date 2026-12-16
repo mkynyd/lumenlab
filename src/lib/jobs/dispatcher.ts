@@ -17,8 +17,8 @@ export async function dispatchJob(job: DispatchableJob): Promise<DispatchResult>
   switch (job.kind) {
     case "document.parse": {
       const unique = [...new Set(job.fileIds)];
-      await enqueueFileParseJobs(unique, job.userId);
-      return { accepted: unique.length, kind: job.kind };
+      const accepted = await enqueueFileParseJobs(unique, job.userId);
+      return { accepted, kind: job.kind };
     }
     default:
       throw new Error("未知任务类型");

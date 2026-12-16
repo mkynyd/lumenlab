@@ -8,8 +8,7 @@ import { chapterSample, fitReviewTable } from "./review-table";
 import { auditReview, type ReviewPage } from "./review-evidence";
 import { delimitReviewFractions, algebraReviewHints, contradictsAssignments } from "./review-algebra";
 import { normalizeReviewReferences, normalizeTableFilenames } from "./review-references";
-import { conditionReviewHints } from "./review-conditions";
-import { contrastPages, focusedPages, reviewStatement, reviewWindows } from "./review-windows";
+import { contrastPages, focusedPages, reviewClaim, reviewRisk, reviewWindows } from "./review-windows";
 
 type Scope = { userId: string; projectId: string; conversationId: string; agentExecutionId?: string };
 type Audit = ReturnType<typeof auditReview>;
@@ -98,6 +97,9 @@ function numberedDraft(lines: string[], audit: Audit, part: ReturnType<typeof re
   };
   for (const n of issueLines(audit)) add(n);
   for (const n of part.focus) add(n);
+  // If the window is close to its byte budget, retain nearby assumptions
+  // before sampling the rest. Line numbers always refer to the original draft.
+  for (const n of part.focus) for (let i = 1; i <= 4; i++) add(n - i);
   const stride = Math.max(1, Math.ceil(lines.slice(part.start, part.end).join("\n").length / (split ? 30000 : 90000)));
   for (let offset = 0; offset < stride; offset++) {
     for (let i = part.start + offset; i < part.end; i += stride) add(i + 1);
@@ -211,12 +213,12 @@ function checkPrompt(draft: string, proposed: ReturnType<typeof correctReview>, 
   const before = draft.split("\n");
   const after = proposed.text.split("\n");
   const pairs = proposed.lines.map(n => ({
-    scopeHints: conditionReviewHints(reviewStatement(before[n - 1], audit)),
+    scopeHints: reviewRisk(before, n - 1, audit).hints,
     line: n, original: safeTextPrefix(before[n - 1], 1100), alternative: safeTextPrefix(after[n - 1], 1500),
-    preceding: safeTextPrefix(before.slice(Math.max(n - 8, 0), n - 1).join("\n").slice(-900), 900),
+    preceding: reviewClaim(before, n - 1, audit).prior.join("\n").slice(-1200),
     following: safeTextPrefix(before.slice(n, n + 3).join("\n"), 380),
   }));
-  const targets = new Set(pairs.flatMap(pair => examples(pair.original)));
+  const targets = new Set(pairs.flatMap(pair => examples(pair.preceding + "\n" + pair.original)));
   const matching = new Map<string, Set<string>>();
   if (targets.size) for (const name of new Set(pages.map(page => page.name))) {
     for (const id of examples(name.replace(/\.[^.]+$/u, ""))) {

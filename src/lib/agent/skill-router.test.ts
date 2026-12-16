@@ -1,21 +1,50 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { routeSkill } from "./skill-router";
 import { skillRegistry } from "./skill-registry";
 import { registerFromDiscovery } from "@/lib/skills/registry";
 
-describe("skill router", () => {
-  it("does not route a thought report to slides, but recognizes an explicit PPT request", async () => {
-    const previous = skillRegistry.list();
-    try {
-      await registerFromDiscovery();
-      expect(routeSkill({ message: "写一份大四学生2026年3月的入党积极分子思想汇报，要求有3月附近实事的学习反思，以及思想情况", webSearchActive: true }).activeSkillId).toBeNull();
-      expect(routeSkill({ message: "请将思想汇报制作成PPT" }).activeSkillId).toBe("pptx");
-    } finally {
-      skillRegistry.reset();
-      previous.forEach((skill) => skillRegistry.register(skill));
-    }
+describe("routing with the real skill catalog", () => {
+  const previous = skillRegistry.list();
+  beforeAll(async () => {
+    expect(await registerFromDiscovery()).toBeGreaterThan(0);
+  }, 20_000);
+  afterAll(() => {
+    skillRegistry.reset();
+    previous.forEach(skill => skillRegistry.register(skill));
   });
 
+  it("does not route a thought report to slides, but recognizes an explicit PPT request", () => {
+    expect(routeSkill({ message: "写一份大四学生2026年3月的入党积极分子思想汇报，要求有3月附近实事的学习反思，以及思想情况", webSearchActive: true }).activeSkillId).toBeNull();
+    expect(routeSkill({ message: "请将思想汇报制作成PPT" }).activeSkillId).toBe("pptx");
+  });
+
+  it("routes by the requested deliverable with the same PDF selected", () => {
+    const cases = [
+      ["整理这一组期末复习讲义，按章节给知识结构，不要出题。", null],
+      ["按章节整理这份讲义和里面已有的选择题，不要新出题。", null],
+      ["把讲义变成复习题，附答案。", "exam-coach"],
+      ["请基于第四讲生成 3 道单选题，每题四个选项，最后附答案。", "exam-coach"],
+      ["请按这些题型给我出五道练习题，不要考点清单。", "exam-coach"],
+      ["从讲义中提取考点和题型，不用出题。", "exam-extract"],
+      ["这题请只指出我解法第一次出现分歧的地方，别告诉我答案。", "socratic-tutor"],
+      ["只指出第一处错误，不要给出答案或后续推导。", "socratic-tutor"],
+      ["生成速记卡和自测题。", "exam-coach"],
+      ["根据我的期末课件，按章梳理知识结构。", null],
+      ["读一下我生成的练习题，检查答案和评分标准，不要另出题。", null],
+      ["帮我写论文初稿，先核对论证。", "paper-writer"],
+    ] as const;
+    for (const [message, expected] of cases) {
+      const input = { message, projectId: "p", selectedFiles: [{ id: "a", name: "04-缓存替换算法性能对照.pdf" }] };
+      expect(routeSkill(input).activeSkillId, message).toBe(expected);
+      expect(routeSkill({ ...input, skillOff: true }).activeSkillId).toBeNull();
+      expect(routeSkill({ ...input, manualSkillId: "code-reader" }).activeSkillId).toBe("code-reader");
+    }
+    expect(routeSkill({ message: "合并 PDF 文件" }).activeSkillId).toBe("pdf");
+    expect(routeSkill({ message: "按讲义出三道单选题", projectId: "p" }).status).toBe("active");
+  });
+});
+
+describe("skill router", () => {
   it("keeps manual skill selection ahead of rule routing", () => {
     const route = routeSkill({
       message: "请帮我抓考试重点",

@@ -4,7 +4,8 @@ import path from "path";
 
 export type StorageProvider = "local" | "qiniu";
 
-const UPLOAD_DIR = path.join(process.cwd(), "uploads");
+// User data is mounted at runtime, never traced into the server package.
+const UPLOAD_DIR = path.join(/* turbopackIgnore: true */ process.cwd(), "uploads");
 const DEFAULT_SIGNED_URL_TTL_SECONDS = 600;
 
 export interface StoredObjectRef {
@@ -88,8 +89,8 @@ function buildObjectKey(input: {
 }
 
 function resolveLocalPath(key: string) {
-  const resolvedPath = path.resolve(UPLOAD_DIR, key);
-  if (!resolvedPath.startsWith(`${path.resolve(UPLOAD_DIR)}${path.sep}`)) {
+  const resolvedPath = path.resolve(/* turbopackIgnore: true */ UPLOAD_DIR, key);
+  if (!resolvedPath.startsWith(`${path.resolve(/* turbopackIgnore: true */ UPLOAD_DIR)}${path.sep}`)) {
     throw new Error("文件路径无效");
   }
   return resolvedPath;

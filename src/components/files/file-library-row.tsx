@@ -44,11 +44,16 @@ const STATUS_TONE_CLASS: Record<StatusTone, string> = {
 };
 
 function statusView(file: FileLibraryItem): StatusView {
+  if (file.status === "stored") return { label: "仅原件", tone: "neutral", hint: "视频不参与项目检索" };
+  if (file.status === "paused") return { label: "已暂停", tone: "neutral", hint: "在所属项目继续导入" };
   if (file.status === "failed") {
     return { label: "解析失败", tone: "error" };
   }
   if (file.status === "parsing" || file.status === "uploaded") {
     return { label: "解析中", tone: "progress" };
+  }
+  if (file.status === "partial" || file.status === "parsed_partial") {
+    return { label: "部分可读", tone: "warning", hint: "部分内容未识别，请核对原件" };
   }
   if (file.warningCount > 0) {
     return {
@@ -79,11 +84,11 @@ function formatSize(bytes: number): string {
 function formatUpdated(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  const diffMs = Date.now() - date.getTime();
-  const day = 24 * 60 * 60 * 1000;
-  if (diffMs < day) return "今天";
-  if (diffMs < 2 * day) return "昨天";
-  if (diffMs < 7 * day) return `${Math.floor(diffMs / day)} 天前`;
+  const dayNumber = (day: Date) => Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()) / 86_400_000;
+  const days = dayNumber(new Date()) - dayNumber(date);
+  if (days === 0) return "今天";
+  if (days === 1) return "昨天";
+  if (days > 1 && days < 7) return `${days} 天前`;
   return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, "0")}/${String(
     date.getDate()
   ).padStart(2, "0")}`;
@@ -112,6 +117,8 @@ export interface FileLibraryRowProps {
   onPreview: (file: FileLibraryItem) => void;
   onReparse: (file: FileLibraryItem) => void;
   onDelete: (file: FileLibraryItem) => void;
+  retrying?: boolean;
+  retryError?: string;
   mobileSelecting?: boolean;
   selected?: boolean;
   onSelectedChange?: (file: FileLibraryItem, selected: boolean) => void;
@@ -123,18 +130,20 @@ export function FileLibraryRow({
   onPreview,
   onReparse,
   onDelete,
+  retrying, retryError,
   selected = false,
   mobileSelecting = false,
   onSelectedChange,
 }: FileLibraryRowProps) {
   const status = statusView(file);
+  const failed = file.status === "failed" || !!file.parseError;
   const snippet = file.matchKind === "content" ? file.snippet : null;
 
   return (
     <div
       role="listitem"
       className={cn(
-        "group relative flex items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5",
+        "group relative flex items-center gap-1.5 rounded-[var(--radius-md)] px-0 py-2.5 sm:gap-3 sm:px-3",
         "transition-colors duration-150 hover:bg-[var(--color-project-surface-hover)] focus-within:bg-[var(--color-project-surface-hover)]",
         selected && "bg-[var(--color-accent-soft)]"
       )}
@@ -153,19 +162,20 @@ export function FileLibraryRow({
 
       {/* 文件名是打开详情的按钮；项目名独立成链接，避免按钮嵌套链接，
           同时让「所属项目」在列表上下文一次点击直达（R-3.3 / R-3.5）。 */}
-      <span className="flex size-8 shrink-0 items-center justify-center">
-        <FileKindIcon mimeType={file.mimeType} originalName={file.originalName} />
+      <span className={cn("flex size-5 shrink-0 items-center justify-center opacity-65 sm:size-7", mobileSelecting && "max-sm:hidden")} aria-hidden>
+        <FileKindIcon mimeType={file.mimeType} originalName={file.originalName} size={16} />
       </span>
 
       <div className="min-w-0 flex-1">
         <button
           type="button"
           onClick={() => onPreview(file)}
-          className="block w-full line-clamp-2 break-all sm:truncate rounded-[var(--radius-md)] text-left text-sm font-medium text-[var(--color-text-primary)] focus-visible:outline-none"
+          title={file.originalName}
+          className="block w-full [overflow-wrap:anywhere] sm:truncate rounded-[var(--radius-sm)] text-left text-sm font-medium text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
         >
           <Highlight text={file.originalName} query={query} />
         </button>
-        <p className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-[var(--color-text-tertiary)]">
+        <p className="mt-1 flex min-w-0 items-center gap-2 text-xs text-[var(--color-text-tertiary)]">
           {file.projectId && file.projectName ? (
             <Link
               href={`/projects/${file.projectId}`}
@@ -176,7 +186,6 @@ export function FileLibraryRow({
           ) : (
             <span className="truncate">未归属项目</span>
           )}
-          {/* 移动端只保留文件名、项目与状态，分类和大小在更宽的屏幕上出现 */}
           {file.category && (
             <>
               <span aria-hidden className="hidden sm:inline">
@@ -192,6 +201,15 @@ export function FileLibraryRow({
             {formatSize(file.size)}
           </span>
         </p>
+        <p className="mt-0.5 text-[11px] tabular-nums text-[var(--color-text-tertiary)] sm:hidden">
+          {formatSize(file.size)} · {formatUpdated(file.updatedAt)}
+        </p>
+        {retryError && <p role="alert" className="mt-1 text-xs text-[var(--color-error)]">{retryError}</p>}
+        {!retryError && failed && !retrying && (
+          <p className="mt-1 text-xs leading-relaxed text-[var(--color-error)] [overflow-wrap:anywhere]">
+            {file.status === "failed" && <><span>解析失败</span> · </>}{file.parseError || "请核对原件后重试"}
+          </p>
+        )}
         {snippet && (
           <p className="mt-0.5 line-clamp-1 text-xs text-[var(--color-text-tertiary)]">
             {snippet}
@@ -199,7 +217,15 @@ export function FileLibraryRow({
         )}
       </div>
 
-      <span
+      {file.status === "paused" && file.projectId ? (
+        <Link className="inline-flex min-h-11 min-w-11 shrink-0 flex-col items-center justify-center rounded-md px-1 text-xs leading-5 sm:flex-row sm:gap-2 text-[var(--color-accent)] hover:bg-[var(--color-project-surface-hover)]"
+          href={`/projects/${file.projectId}?imports=1`} aria-label={`已暂停，返回项目继续导入 ${file.originalName}`}>
+          <span className="text-[var(--color-text-secondary)]">已暂停</span><span>继续</span>
+        </Link>
+      ) : failed ? (
+        <Button variant="ghost" size="sm" className="min-h-11 shrink-0 text-xs text-[var(--color-accent)]"
+          aria-label={`重试 ${file.originalName}`} disabled={retrying} onClick={() => onReparse(file)}>{retrying ? "重试中" : "重试"}</Button>
+      ) : <span
         className={cn(
           "shrink-0 rounded-full px-2 py-0.5 text-[11px] leading-5",
           STATUS_TONE_CLASS[status.tone]
@@ -207,7 +233,7 @@ export function FileLibraryRow({
         title={status.hint}
       >
         {status.label}
-      </span>
+      </span>}
 
       <span className="hidden w-16 shrink-0 text-right text-xs tabular-nums text-[var(--color-text-tertiary)] sm:block">
         {formatUpdated(file.updatedAt)}
@@ -219,7 +245,7 @@ export function FileLibraryRow({
             variant="ghost"
             size="icon"
             aria-label={`${file.originalName} 的更多操作`}
-            className="size-8 shrink-0 text-[var(--color-text-tertiary)] row-control transition-opacity"
+            className="size-11 shrink-0 text-[var(--color-text-tertiary)] sm:size-8 row-control transition-opacity"
           >
             <MoreHoriz width={16} height={16} strokeWidth={1.8} />
           </Button>
@@ -243,7 +269,7 @@ export function FileLibraryRow({
               </Link>
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem onSelect={() => onReparse(file)}>
+          <DropdownMenuItem disabled={retrying || file.status === "stored" || file.status === "parsing" || file.status === "paused"} onSelect={() => onReparse(file)}>
             <Refresh width={15} height={15} strokeWidth={1.8} />
             重新解析
           </DropdownMenuItem>

@@ -28,6 +28,7 @@ import {
 import { settleQuotaReservation } from "@/lib/tokens/quota";
 import { prisma } from "@/lib/db";
 import { loadExecutionAttachmentRefs } from "@/lib/chat/message-attachments";
+import { tableRefs } from "@/lib/files/table-citation";
 import { loadMediaRefsWithinBudget } from "@/lib/agent/context/media-ref";
 import type { ServerFileAttachment } from "@/lib/chat/router";
 import { mergeAgentUsage } from "@/lib/agent/usage";
@@ -400,11 +401,13 @@ function sanitizeOperationalEvent(event: AgentEvent): Record<string, unknown> {
   if (event.type === "sources_updated") {
     return {
       ...event,
-      sources: event.sources.map((source) => ({
-        ...source,
-        snippet: undefined,
-        metadata: undefined,
-      })),
+      sources: event.sources.map((source) => {
+        const refs = tableRefs(source);
+        return {
+          ...source, snippet: undefined,
+          metadata: refs.length ? { tableRefs: refs } : undefined,
+        };
+      }),
     };
   }
   if (event.type === "tool_source_discovered") {

@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/db";
+import { selectResearchModel } from "./model-routing";
 import { runResearchModelStage } from "./model-stage";
 
 const enabled = process.env.RESEARCH_REAL_PROVIDER_E2E === "1" && Boolean(process.env.RESEARCH_E2E_USER_ID);
@@ -13,14 +14,14 @@ describe("real Research provider stage", () => {
       data: {
         userId,
         title: "Research Provider E2E",
-        model: process.env.RESEARCH_MODEL_RESEARCH_EVALUATOR ?? "deepseek-flash",
+        model: selectResearchModel("research.evaluator").model,
         thinkingEnabled: false,
         kind: "research-system",
       },
       select: { id: true },
     });
     try {
-      vi.stubEnv("AGENT_RESPONSES_DEEPSEEK_ENABLED", "false");
+      vi.stubEnv("AGENT_RESPONSES_BAILIAN_ENABLED", "false");
       const paused = await runResearchModelStage({
         role: "research.evaluator",
         userId,
@@ -31,7 +32,7 @@ describe("real Research provider stage", () => {
       });
       expect(paused).toMatchObject({ attempted: true, value: null });
 
-      vi.stubEnv("AGENT_RESPONSES_DEEPSEEK_ENABLED", "true");
+      vi.stubEnv("AGENT_RESPONSES_BAILIAN_ENABLED", "true");
       const result = await runResearchModelStage({
         role: "research.evaluator",
         userId,
@@ -46,6 +47,7 @@ describe("real Research provider stage", () => {
         ].join("\n"),
       });
       expect(result.attempted).toBe(true);
+      expect(result.model).toBe(selectResearchModel("research.evaluator").model);
       expect(result.value).toMatchObject({ status: "resolved" });
       expect(result.usage?.totalTokens).toBeGreaterThan(0);
       console.log(JSON.stringify({

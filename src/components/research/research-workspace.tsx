@@ -24,10 +24,11 @@ import { ResearchPlanReviewCard } from "@/components/research/research-plan-revi
 import { CitationRow } from "@/components/ui/citation-row";
 import { ResearchActivityPanel } from "@/components/research/research-activity-panel";
 import { researchQuestionStatusFromEvent, researchRunStatusLabel } from "@/components/research/status-label";
-import { fetchJson } from "@/lib/api/client";
 import { MODEL_CATALOG_ENTRIES } from "@/lib/chat/model-catalog";
 import type { FileAttachment } from "@/lib/chat/router";
-import { uploadResearchAttachments, type ResearchAttachmentState } from "@/lib/hooks/use-research-launch";
+import { researchFailure, useResearchAttempt } from "@/lib/hooks/use-research-attempt";
+import { ResearchAttachmentList } from "./research-attachment-list";
+import { createResearchAttachmentProject, uploadResearchAttachments, type ResearchAttachmentState } from "@/lib/hooks/use-research-launch";
 import { useCancelResearchRun, useConfirmResearchPlan, useConfirmResearchScope, useCreateResearchFollowUp, useCreateResearchRun, useResearchRun, useResearchRunAssets, useResearchRunReport, useResearchWorkspace, useReviseResearchPlan, useUpdateResearchWorkspace } from "@/lib/hooks/use-research";
 import { buildResearchReportMarkdown, buildResearchBibliography, linkifyResearchEvidenceMarkers } from "@/lib/research/report-citations";
 import {
@@ -173,6 +174,9 @@ export function ResearchWorkspaceView({ workspaceId }: { workspaceId: string }) 
   const [followUpQuestion, setFollowUpQuestion] = useState("");
   const [composerError, setComposerError] = useState<string | null>(null);
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
+  const getAttempt = useResearchAttempt();
+  const sending = useRef(false);
+  const [sendingAttachments, setSendingAttachments] = useState(false);
   const [composerUploads, setComposerUploads] = useState<ResearchAttachmentState[]>([]);
   const [liveBudget, setLiveBudget] = useState<{ runId: string; counters: ResearchBudgetCounters } | null>(null);
   const [publicEvents, setPublicEvents] = useState<ResearchPublicEvent[]>([]);
@@ -270,43 +274,47 @@ export function ResearchWorkspaceView({ workspaceId }: { workspaceId: string }) 
 
   async function sendFromComposer(question: string, attachments: FileAttachment[], options: ResearchComposerOptions): Promise<boolean> {
     const trimmed = question.trim();
-    if (trimmed.length < 3) return false;
+    if (trimmed.length < 3 || sending.current) return false;
+    const attempt = getAttempt({ question: trimmed, attachments, ...options }, workspaceId);
+    sending.current = true;
+    setSendingAttachments(true);
     setComposerError(null);
     setComposerNotice(null);
     setComposerUploads([]);
     try {
       if (attachments.length > 0) {
-        let projectId = workspace?.project?.id ?? null;
+        let projectId = workspace?.project?.id;
         if (!projectId) {
-          const project = (
-            await fetchJson<{ project: { id: string } }>("/api/projects", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: `${trimmed.slice(0, 30)} · 研究资料`, type: "general" }),
-            })
-          ).project;
-          await updateWorkspace.mutateAsync({ projectId: project.id });
-          projectId = project.id;
+          attempt.projectId ??= (await createResearchAttachmentProject(trimmed, attempt.id)).id;
+          projectId = attempt.projectId;
+          await updateWorkspace.mutateAsync({ projectId });
         }
         setComposerUploads(attachments.map((attachment) => ({ id: attachment.id, name: attachment.name, status: "uploading" as const })));
         const failedCount = await uploadResearchAttachments(projectId, attachments, (id, status, fileError) => {
           setComposerUploads((current) => current.map((item) => (item.id === id ? { ...item, status, error: fileError } : item)));
-        });
+        }, attempt);
         if (failedCount === attachments.length) {
-          setComposerNotice("所有附件上传失败，本次研究将不包含附件。");
+          setComposerNotice("所有附件都未就绪，请重试，或移除附件后再发送。");
+          return false;
         } else if (failedCount > 0) {
-          setComposerNotice(`${failedCount} 个附件上传失败，已使用其余附件继续。`);
+          setComposerNotice(`${failedCount} 个附件暂不可用，已使用其余附件继续。`);
         }
       }
+      attempt.controller.signal.throwIfAborted();
       const created = (await createRunMutation.mutateAsync({
+        requestId: attempt.id,
         question: trimmed,
         commanderModel: options.commanderModel,
       })) as { id: string };
+      attempt.controller.abort();
       selectRun(created.id);
       return true;
     } catch (caught) {
-      setComposerError(caught instanceof Error ? caught.message : "研究创建失败，请重试");
+      setComposerError(researchFailure(caught, "未收到研究创建结果，请重试。"));
       return false;
+    } finally {
+      sending.current = false;
+      setSendingAttachments(false);
     }
   }
 
@@ -641,21 +649,10 @@ export function ResearchWorkspaceView({ workspaceId }: { workspaceId: string }) 
 
           <section aria-label="开始新的研究" className="mx-auto mt-10 max-w-3xl pb-10">
             <p className="mb-2 px-2 text-[11px] font-medium text-[var(--color-text-tertiary)]">开始新的研究</p>
-            <ResearchComposer onSend={sendFromComposer} disabled={createRunMutation.isPending} contextHint={workspace.project?.name ? `新研究将读取项目「${workspace.project.name}」的资料作为证据` : undefined} />
-            {composerUploads.length > 0 ? (
-              <ul aria-label="附件上传状态" className="mt-2 space-y-1 px-2">
-                {composerUploads.map((item) => (
-                  <li key={item.id} className="flex items-center justify-between gap-3 text-xs">
-                    <span className="min-w-0 truncate text-[var(--color-text-secondary)]">{item.name}</span>
-                    <span className={item.status === "failed" ? "shrink-0 text-[var(--color-danger)]" : "shrink-0 text-[var(--color-text-tertiary)]"}>
-                      {item.status === "uploading" ? "上传中…" : item.status === "done" ? "完成" : "失败"}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            <ResearchComposer onSend={sendFromComposer} disabled={sendingAttachments || createRunMutation.isPending} contextHint={workspace.project?.name ? `新研究将读取项目「${workspace.project.name}」的资料作为证据` : undefined} />
+            <ResearchAttachmentList files={composerUploads} />
             {composerNotice ? <p role="status" className="mt-2 px-2 text-xs text-[var(--color-text-tertiary)]">{composerNotice}</p> : null}
-            {composerError ? <p role="alert" className="mt-2 px-2 text-xs text-[var(--color-danger)]">{composerError}（修改后重新发送即可重试，草稿已保留）</p> : null}
+            {composerError ? <p role="alert" className="mt-2 px-2 text-xs text-[var(--color-danger)]">{composerError}（草稿已保留，可重新发送）</p> : null}
           </section>
         </div>
       </div>

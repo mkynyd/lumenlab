@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { findDefaultCredentialProfile } from "@/lib/profile-default";
 
 describe("findDefaultCredentialProfile", () => {
-  it("selects the first active profile with an active deepseek credential", async () => {
+  it("selects the first active profile with an active bailian credential", async () => {
     const findFirst = vi.fn().mockResolvedValue({ id: "profile-1" });
 
     const result = await findDefaultCredentialProfile({
@@ -14,7 +14,7 @@ describe("findDefaultCredentialProfile", () => {
       where: {
         status: "active",
         credentials: {
-          some: { provider: "deepseek", status: "active" },
+          some: { provider: "bailian", status: "active" },
         },
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],

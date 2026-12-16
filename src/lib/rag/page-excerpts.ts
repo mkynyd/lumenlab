@@ -21,6 +21,7 @@ export async function loadPageExcerpts(input: {
   userId: string;
   projectId: string;
   files: readonly PageFile[];
+  completeOnly?: boolean;
 }): Promise<Map<string, PageExcerpt[]>> {
   const pages = new Map<string, PageExcerpt[]>();
   const runs = new Map<string, string>();
@@ -39,10 +40,10 @@ export async function loadPageExcerpts(input: {
   // cannot consume the entire page quota. Keep the page count to flag omissions.
   const pairs = JSON.stringify([...runs].map(([file, run]) => ({ file, run })));
   const rows = await prisma.$queryRaw<Array<PageExcerpt & {
-    fileId: string; runId: string; total: number;
+    fileId: string; runId: string; total: number; pageCount: number | null;
   }>>(Prisma.sql`
     WITH ranked AS (
-      SELECT p.id, f.id AS "fileId", r.id AS "runId", p."pageNumber",
+      SELECT p.id, f.id AS "fileId", r.id AS "runId", p."pageNumber", r."pageCount",
              row_number() OVER (PARTITION BY f.id ORDER BY p."pageNumber") AS ordinal,
              count(*) OVER (PARTITION BY f.id)::int AS total
       FROM jsonb_to_recordset(${pairs}::jsonb) AS wanted(file text, run text)
@@ -52,6 +53,8 @@ export async function loadPageExcerpts(input: {
       WHERE f."userId" = ${input.userId} AND f."projectId" = ${input.projectId}
         AND f.status IN ('parsed', 'partial', 'parsed_partial')
         AND r."userId" = f."userId" AND r.status IN ('completed','partial')
+        ${input.completeOnly ? Prisma.sql`AND f.status = 'parsed' AND r.status = 'completed'
+          AND coalesce(f."processingMetadata"->>'truncated', 'false') <> 'true'` : Prisma.empty}
         AND f."processingMetadata"->>'parseRunId' = r.id
         AND f."processingMetadata"->>'correctedAt' IS NULL
         AND NOT (f."enhancementStatus" = 'enhanced' AND coalesce(f."enhancedContent",'') ~ ${nonBlank})
@@ -60,7 +63,7 @@ export async function loadPageExcerpts(input: {
       ORDER BY ordinal, f.id
       LIMIT ${MAX_PAGES}
     )
-    SELECT ranked."fileId", ranked."runId", ranked."pageNumber", ranked.total,
+    SELECT ranked."fileId", ranked."runId", ranked."pageNumber", ranked."pageCount", ranked.total,
            length(raw.body) > ${PAGE_CHARS} AS clipped,
            CASE WHEN length(raw.body) > ${PAGE_CHARS}
              THEN left(raw.body, ${Math.ceil((PAGE_CHARS - GAP.length) / 2)}::int) || ${GAP}
@@ -76,10 +79,12 @@ export async function loadPageExcerpts(input: {
     const list = pages.get(row.fileId) ?? [];
     list.push({ pageNumber: row.pageNumber, text: row.text, ...(row.clipped ? { clipped: true } : {}) });
     pages.set(row.fileId, list);
-    totals.set(row.fileId, row.total);
+    totals.set(row.fileId, Math.max(row.total, row.pageCount ?? 0));
   }
   for (const [id, list] of pages) {
-    if (list.length < totals.get(id)!) list[0].clipped = true;
+    const missingPage = list.length < totals.get(id)! || list.some((page, index) => page.pageNumber !== index + 1);
+    if (missingPage && input.completeOnly) pages.delete(id);
+    else if (missingPage) list[0].clipped = true;
   }
   return pages;
 }

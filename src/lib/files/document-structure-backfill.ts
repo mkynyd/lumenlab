@@ -208,8 +208,17 @@ async function change(file: FileRow, options: BackfillOptions, prepared?: Prepar
     if (options.mode === "rollback") {
       await tx.$queryRaw`SELECT id FROM "DocumentParseRun" WHERE id = ${file.parseRuns[0].id} FOR UPDATE`;
     }
-    const current = await tx.fileAsset.findFirst({ where: { ...scope(options), id: file.id }, select });
-    if (!current || version(current) !== version(file) ||
+    // The transaction owns just one PostgreSQL connection. Fetch child
+    // relations serially under these locks instead of issuing parallel queries.
+    const { parseJob: job, parseRuns: runs, ...baseSelect } = select;
+    const base = await tx.fileAsset.findFirst({ where: { ...scope(options), id: file.id }, select: baseSelect });
+    if (!base) throw new BackfillSkip("version_conflict");
+    const parseJob = await tx.fileParseJob.findUnique({ where: { fileAssetId: file.id }, select: job.select });
+    const parseRuns = await tx.documentParseRun.findMany({
+      ...runs, where: { ...runs.where, fileAssetId: file.id },
+    });
+    const current: FileRow = { ...base, parseJob, parseRuns };
+    if (version(current) !== version(file) ||
         current.parseRuns[0]?.id !== file.parseRuns[0]?.id) throw new BackfillSkip("version_conflict");
     validate(current, options);
     if (options.mode === "rollback") return rollback(tx, current);

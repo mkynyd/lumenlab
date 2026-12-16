@@ -2,6 +2,7 @@ import { beforeEach, describe, it, expect, vi } from "vitest";
 import {
   selectCompressibleMessages,
   compressHistory,
+  compressionIds,
   buildCompressedMessages,
 } from "./compression";
 
@@ -55,7 +56,7 @@ describe("compression", () => {
       ] };
       const messages = [old, { role: "user", content: "继续" }, recent];
       mockedCompleteChat.mockResolvedValueOnce({ content: "摘要", usage: null });
-      await compressHistory({ apiKey: "key", messages, protectedWindow: 1 });
+      await compressHistory({ apiKey: "key", usageScope: { userId: "u", conversationId: "c" }, messages, protectedWindow: 1 });
       const prompt = mockedCompleteChat.mock.lastCall?.[1].messages[1].content;
       expect(prompt).toContain(JSON.stringify(old.content));
       expect(prompt).not.toContain("[object Object]");
@@ -68,9 +69,47 @@ describe("compression", () => {
         { role: "user", content: "hi" },
         { role: "assistant", content: "hello" },
       ];
-      const result = await compressHistory({ apiKey: "key", messages });
+      const result = await compressHistory({ apiKey: "key", usageScope: { userId: "u", conversationId: "c" }, messages });
       expect(result).toBeNull();
       expect(mockedCompleteChat).not.toHaveBeenCalled();
+    });
+
+    it("merges earlier summaries, keeps recent complete turns and excludes system instructions", async () => {
+      const messages = [
+        { id: "sys", role: "system", content: "运行配置" },
+        { id: "prior", role: "system", subtype: "context-summary", content: "用户已经选定 B" },
+        ...Array.from({ length: 8 }, (_, i) => [
+          { id: "u" + i, role: "user", content: "请求" + i },
+          { id: "a" + i, role: "assistant", content: "进展" + i },
+          ...(i === 3 ? [{ id: "note", role: "assistant", content: "保留的补充说明" }] : []),
+        ]).flat(),
+      ];
+      const ids = compressionIds(messages);
+      expect(ids).toEqual(["prior", "u0", "a0", "u1", "a1"]);
+      mockedCompleteChat.mockResolvedValueOnce({ content: "合并后的决定", usage: null });
+      await compressHistory({ apiKey: "key", messages, usageScope: { userId: "u", conversationId: "c" } });
+      const request = mockedCompleteChat.mock.lastCall![1];
+      expect(request.usageScope).toEqual({ userId: "u", conversationId: "c" });
+      expect(request.messages[0].content).toContain("失败的测试");
+      expect(request.messages[1].content).toContain("用户已经选定 B");
+      expect(request.messages[1].content).not.toMatch(/请求2|进展2|运行配置|补充说明/);
+      const built = buildCompressedMessages(messages, "合并后的决定");
+      expect(built[0]).toBe(messages[0]);
+      expect(built[1].content).toContain("合并后的决定");
+      expect(built.slice(2)).toEqual(messages.slice(6));
+    });
+
+    it("does not mark a dangling assistant response separately from its question", () => {
+      const messages = Array.from({ length: 13 }, (_, i) => ({
+        id: String(i), role: i % 2 ? "assistant" : "user", content: String(i),
+      }));
+      expect(compressionIds(messages)).toEqual([]);
+    });
+
+    it("refuses an empty summary", async () => {
+      mockedCompleteChat.mockResolvedValueOnce({ content: " ", usage: null });
+      await expect(compressHistory({ apiKey: "key", usageScope: { userId: "u" }, protectedWindow: 0,
+        messages: [{ role: "user", content: "未完成项" }] })).rejects.toThrow("摘要内容为空");
     });
 
     it("calls the active default model and returns summary", async () => {
@@ -87,7 +126,7 @@ describe("compression", () => {
         })),
       ];
       const result = await compressHistory({
-        apiKey: "key",
+        apiKey: "key", usageScope: { userId: "u", conversationId: "c" },
         messages,
         userPrompt: "保留代码约定",
       });

@@ -1,7 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AssistantProcess } from "./assistant-process";
 import type { AssistantProcessTrace } from "@/lib/agent/assistant-process";
+
+vi.mock("thinking-orbs", () => import("@/test/thinking-orbs"));
 
 const trace: AssistantProcessTrace = {
   status: "running",
@@ -37,6 +39,7 @@ describe("AssistantProcess", () => {
 
     expect(screen.getByText("先核对事实，再组织回答。")).toBeTruthy();
     expect(screen.getByText("搜索可信来源")).toBeTruthy();
+    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "searching");
     expect(screen.getByText("搜索公开资料")).toBeTruthy();
     expect(screen.queryByText("来源一")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "2 个来源" }));
@@ -70,6 +73,7 @@ describe("AssistantProcess", () => {
     );
 
     expect(screen.getByText("正在准备")).toBeTruthy();
+    expect(screen.getByTestId("thinking-orb")).toHaveAttribute("data-state", "solving");
     expect(document.querySelector(".assistant-process-reasoning")).toBeNull();
     expect(document.querySelector(".assistant-process-body")?.textContent).toBe("");
   });

@@ -13,6 +13,7 @@ export interface ConversationState {
 
 export interface ConversationHistoryMessage {
   id: string;
+  subtype?: string | null;
   role: string;
   content: string;
   /**
@@ -86,12 +87,8 @@ export interface ConversationPersistence {
     conversationId: string;
     content: string;
     compressedCount: number;
-  }): Promise<{ id: string }>;
-  markMessagesCompressed(input: {
-    conversationId: string;
     messageIds: string[];
-    replacedBySummaryId: string;
-  }): Promise<void>;
+  }): Promise<{ id: string }>;
   createAssistantMessage(input: {
     conversationId: string;
     sources: AgentSource[];

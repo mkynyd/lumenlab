@@ -80,7 +80,7 @@ const high: Check[] = [
     "核对取值路径是否在原变换收敛域内，区分形式代入与实际存在。",
   ],
   [
-    (s) => /冲激|狄拉克|δ|\\delta/.test(s) && /阶导|配平|微分产生|比较得|(?:跳变|匹配|相平衡).{0,120}(?:系数|=|导数)/.test(s),
+    (s) => /冲激|狄拉克|δ|\\delta/.test(s) && /阶导|配平|微分产生|比较得|(?:跳变|匹配|相平衡).{0,120}(?:系数|=|导数|求导)/.test(s),
     "逐次求导核对奇异项阶数及系数来源，区分跳变量、初值与完整解。",
   ],
   [
@@ -170,8 +170,14 @@ const general: Check[] = [
 ];
 
 // Keep priority and prompt selection in lockstep even for mixed-risk lines.
-function inspectConditions(line: string) {
-  const text = line.slice(0, 4096).normalize("NFKC").replace(/[\s$*`]/g, "");
+function normalizedClaim(line: string) {
+  return line.slice(0, 4096).normalize("NFKC").replace(/[\s$*`]/g, "");
+}
+
+export function inspectConditions(line: string, context?: { prior: string; current: string }) {
+  const text = normalizedClaim(line);
+  const prior = context && normalizedClaim(context.prior);
+  const current = context && normalizedClaim(context.current);
   const hints: string[] = [];
   let priority = 0;
   if (!text || /^(?:#+|[-+>]?\[?(?:出处|来源|参考资料|参考文献)[:：])/.test(text)) {
@@ -181,6 +187,9 @@ function inspectConditions(line: string) {
   for (const [level, checks] of [[3, high], [2, specific], [1, general]] as const) {
     for (const [matches, hint] of checks) {
       if (!matches(text)) continue;
+      // Discard risks from earlier lines before selecting the two strongest
+      // matches. Otherwise unrelated earlier hints can hide this line's risk.
+      if (prior && matches(prior) && !matches(current ?? "")) continue;
       priority ||= level;
       hints.push(hint);
       if (level === 1 || hints.length === 2) return { hints, priority };

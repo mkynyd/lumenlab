@@ -92,7 +92,7 @@ npm start
 
 使用 systemd、pm2 或 Docker 守护 Node 进程，并配置异常退出自动重启。应用暴露 `/api/health` 健康检查端点，可用于进程管理器与反向代理的存活探测。
 
-使用 standalone 输出时，注意把 `.next/static` 与 `public` 一并复制到运行目录。
+通过 `npm run build` 生成 standalone 输出，同时检查 PDF.js worker 和随版本交付的内置技能。把 `.next/static` 与 `public` 一并复制到运行目录。由服务环境注入配置，按需挂载独立数据目录。内置技能优先读发布包中的 `.next/bundled-skills`，项目、用户和托管技能仍按既有优先级生效。
 
 ## 发布前检查
 

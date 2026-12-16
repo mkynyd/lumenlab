@@ -10,7 +10,7 @@ import {
 } from "@/lib/provider-access";
 
 const repository: ProviderAccessRepository = {
-  findAccess(userId) {
+  findAccess(userId, provider) {
     return prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -19,6 +19,7 @@ const repository: ProviderAccessRepository = {
           select: {
             status: true,
             credentials: {
+              where: { provider },
               select: {
                 provider: true,
                 status: true,

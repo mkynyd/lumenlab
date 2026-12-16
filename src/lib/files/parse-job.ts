@@ -24,24 +24,27 @@ import { localProjectPdf } from "@/lib/document-intelligence/project-visual-sour
 import { DocumentPipeline } from "@/lib/document-pipeline/pipeline";
 import type { PipelineResult } from "@/lib/document-pipeline/pipeline";
 import type { ParseInput } from "@/lib/document-pipeline/types";
-import { runFileParseJob } from "@/lib/document-pipeline/job-runner";
+import { checkLease, ParseInterrupted } from "@/lib/document-pipeline/import-queue";
+import { invalidateSearchCache } from "@/lib/cache/rag-search-cache";
+import { invalidateFileSelectCache } from "@/lib/cache/rag-file-select-cache";
+import { queueReparse, runFileParseJob } from "@/lib/document-pipeline/job-runner";
 import type { JobContext, ParseStage } from "@/lib/document-pipeline/job-runner";
+import { isReadable } from "@/lib/files/import-status";
 import { computeContentFingerprint } from "@/lib/files/content-fingerprint";
 
 export async function runParseStages(
   ctx: JobContext,
-  onStageUpdate: (stage: ParseStage, data: { attempt: number; warnings: string[] }) => void
-): Promise<void> {
+  onStageUpdate: (stage: ParseStage) => void | Promise<void>
+): Promise<void | "committed"> {
   const file = await prisma.fileAsset.findFirst({
     where: { id: ctx.fileAssetId, userId: ctx.userId },
   });
   if (!file) throw new Error("文件不存在");
 
-  const attempt = (stage: ParseStage) => {
-    const current = ctx.attempt + 1;
-    onStageUpdate(stage, { attempt: current, warnings: [] });
-    return current;
+  const guard = async () => {
+    if (ctx.leaseId) await checkLease({ id: ctx.jobId, leaseId: ctx.leaseId });
   };
+  await onStageUpdate("read_file");
 
   const parseRunId = crypto.randomUUID();
   // Claim exactly the version that was read. A later run or manual correction
@@ -51,9 +54,12 @@ export async function runParseStages(
     storageProvider: file.storageProvider, storagePath: file.storagePath,
   };
   const startedAt = new Date().toISOString();
+  const lease = ctx.leaseId
+    ? { parseJob: { id: ctx.jobId, status: "running", leaseId: ctx.leaseId } }
+    : { updatedAt: file.updatedAt };
   try {
-    await updateStage({ ...identity, updatedAt: file.updatedAt, contentFingerprint: file.contentFingerprint }, "uploading", {
-      parseStartedAt: startedAt, parseRunId,
+    await updateStage({ ...identity, ...lease, contentFingerprint: file.contentFingerprint }, "pending", {
+      parseStartedAt: startedAt, activeParseRunId: parseRunId, parseError: null, failedAt: null, current: null, total: null,
     });
   } catch (error) {
     if (isMissing(error)) return;
@@ -61,8 +67,9 @@ export async function runParseStages(
   }
   let current: Prisma.FileAssetWhereUniqueInput & { id: string } = {
     ...identity, contentFingerprint: file.contentFingerprint,
-    processingMetadata: { path: ["parseRunId"], equals: parseRunId },
+    processingMetadata: { path: ["activeParseRunId"], equals: parseRunId },
   };
+  const progressVersion = ctx.leaseId ? { ...current, ...lease } : current;
   const isCurrent = async () => !!await prisma.fileAsset.findUnique({ where: current, select: { id: true } });
   await startDocumentParseRun({
     id: parseRunId,
@@ -71,14 +78,12 @@ export async function runParseStages(
   });
 
   let staged: StoredFileAsset[] = [];
+  let commitAttempted = false;
+  let committed = false;
   try {
-    // Stage: read_file
-    attempt("read_file");
-
-    // Stage: parse_layout
-    attempt("parse_layout");
+    await onStageUpdate("parse_layout");
     const result = await runDocumentPipelineForFile(file, ctx.userId, {
-      current, projectId: file.projectId, attempt: ctx.attempt, isCurrent,
+      current: progressVersion, projectId: file.projectId, attempt: ctx.attempt, isCurrent, guard,
     });
     if (!await isCurrent()) {
       await failDocumentParseRun({ id: parseRunId, errorMessage: "解析版本已更新" });
@@ -88,73 +93,70 @@ export async function runParseStages(
         && (!result.metadata.visualRead.transcribed || freshMetadata(file.processingMetadata).visualRead)) {
       // A failed re-read must not wipe the previous pages, resources or index.
       await failDocumentParseRun({ id: parseRunId, errorMessage: "图像转写不完整，已保留原解析" });
-      await updateStage(current, "complete", {
-        parseStartedAt: freshMetadata(file.processingMetadata).parseStartedAt ?? null,
-        parser: freshMetadata(file.processingMetadata).parser ?? "previous",
-        parseRunId: freshMetadata(file.processingMetadata).parseRunId ?? null,
-        parseWarnings: result.metadata.parseWarnings,
+      const previous = freshMetadata(file.processingMetadata);
+      const retained = typeof previous.retainedStatus === "string" && isReadable({ status: previous.retainedStatus })
+        ? previous.retainedStatus : "parsed";
+      const message = "重新识别不完整，已保留上次内容";
+      await prisma.$transaction(async tx => {
+        if (ctx.leaseId) {
+          const finished = await tx.fileParseJob.updateMany({
+            where: { id: ctx.jobId, userId: ctx.userId, fileAssetId: file.id, status: "running", leaseId: ctx.leaseId },
+            data: { status: "failed", completedAt: new Date(), leaseId: null, error: message },
+          });
+          if (!finished.count) throw new ParseInterrupted();
+        }
+        await tx.fileAsset.update({
+          where: current,
+          data: {
+            status: retained,
+            processingMetadata: mergeMetadata(previous, {
+              activeParseRunId: null, retainedStatus: null, parsingStage: "complete",
+              parsingStageLabel: PARSING_STAGES.complete, parseError: message,
+              parseWarnings: result.metadata.parseWarnings,
+            }),
+          },
+        });
       });
-      return;
+      return "committed";
     }
 
+    if (!result.content.trim() && !file.mimeType.startsWith("image/")) {
+      throw new Error("未能提取可读正文");
+    }
     // Stage: store_assets
-    attempt("store_assets");
+    await onStageUpdate("store_assets");
     staged = result.assets.length > 0
-      ? await storeFileAssets({ fileAssetId: file.id, userId: ctx.userId, assets: result.assets })
+      ? await storeFileAssets({ fileAssetId: file.id, userId: ctx.userId, assets: result.assets, guard })
       : [];
 
     // Stage: rewrite_refs
-    attempt("rewrite_refs");
+    await onStageUpdate("rewrite_refs");
     const resourceUrlMap = new Map(staged.map((s) => [s.relativePath, s.resourceUrl]));
     const content = rewriteAssetReferences(result.content, resourceUrlMap);
 
     // Stage: render metadata already done by pipeline; build index metadata.
-    await updateStage(current, "writing");
+    await guard();
+    await updateStage(progressVersion, "writing");
     const indexMetadata = await generateFileIndexMetadata({
-      userId: ctx.userId,
+      userId: ctx.userId, projectId: file.projectId ?? undefined,
       filename: file.originalName,
       content,
     });
 
     const completedMetadata = {
+      embeddingStatus: null, chunkWarning: null,
       ...result.metadata,
       ...indexMetadata,
-      parseRunId,
+      parseRunId, activeParseRunId: null, retainedStatus: null,
       correctedAt: null,
       parsingStage: "complete",
       parsingStageLabel: PARSING_STAGES.complete,
     };
 
+    const fileStatus = result.metadata.visualRead?.partial ? "partial" : result.status;
     const currentFingerprint = computeContentFingerprint(content);
     const metadata = mergeMetadata(await readProcessingMetadata(file.id), completedMetadata);
-    const removed = await prisma.$transaction(async tx => {
-      await tx.fileAsset.update({
-        where: current,
-        data: {
-          textContent: content,
-          contentFingerprint: currentFingerprint,
-          status: result.status,
-          enhancementStatus: file.enhancedContent ? "stale" : "none",
-          processingMetadata: metadata,
-        },
-      });
-      return replaceResources(tx, file.id, staged);
-    });
-    staged = [];
-    current = { ...current, contentFingerprint: currentFingerprint };
-    await discardResources(removed);
-    await persistDocumentStructure({
-      parseRunId,
-      fileAssetId: file.id,
-      userId: ctx.userId,
-      blocks: result.structureBlocks ?? result.blocks,
-      metadata: result.metadata,
-      status: result.metadata.visualRead?.partial ? "partial" : "completed",
-    });
-    // Stage: chunk_index
-    attempt("chunk_index");
-
-    // Build absolute URLs for local resources so the multimodal embedding provider can fetch them.
+    await onStageUpdate("chunk_index");
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "";
     const absoluteResourceUrlMap = new Map(
       [...resourceUrlMap.entries()].map(([path, url]) => [
@@ -163,32 +165,50 @@ export async function runParseStages(
       ])
     );
 
-    if (!await isCurrent()) return;
-    let chunksCreated = false;
-    try {
-      await createDocumentChunks({
-        fileAssetId: file.id,
-        projectId: file.projectId,
-        userId: ctx.userId,
-        textContent: content,
-        title: file.originalName,
-        blocks: result.blocks,
-        assetResourceUrlMap: absoluteResourceUrlMap,
-      });
-      chunksCreated = true;
-    } catch {
-      await prisma.fileAsset.update({
+    commitAttempted = true;
+    const { removed, chunks } = await prisma.$transaction(async tx => {
+      // This is the stop/commit boundary. Lock the job first, then the file.
+      // A lease lost to a stop or a worker restart cannot publish any part.
+      if (ctx.leaseId) {
+        const finished = await tx.fileParseJob.updateMany({
+          where: { id: ctx.jobId, userId: ctx.userId, fileAssetId: file.id, status: "running", leaseId: ctx.leaseId },
+          data: { status: "completed", stage: "complete", completedAt: new Date(), leaseId: null, error: null },
+        });
+        if (finished.count !== 1) throw new ParseInterrupted();
+      }
+      await tx.fileAsset.update({
         where: current,
         data: {
-          processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), {
-            ...result.metadata,
-            chunkWarning: "解析内容已保存，但检索分块创建失败",
-          }),
+          textContent: content, contentFingerprint: currentFingerprint, status: fileStatus,
+          enhancementStatus: file.enhancedContent ? "stale" : "none",
+          processingMetadata: metadata,
         },
       });
+      const removed = await replaceResources(tx, file.id, staged);
+      await persistDocumentStructure({
+        parseRunId, fileAssetId: file.id, userId: ctx.userId,
+        blocks: result.structureBlocks ?? result.blocks,
+        metadata: result.metadata,
+        status: fileStatus === "partial" ? "partial" : "completed",
+      }, tx);
+      const chunks = await createDocumentChunks({
+        transaction: tx, fileAssetId: file.id, projectId: file.projectId, userId: ctx.userId,
+        textContent: content, title: file.originalName, blocks: result.blocks,
+        assetResourceUrlMap: absoluteResourceUrlMap,
+      });
+      return { removed, chunks };
+    }, { timeout: 30_000 });
+    committed = true;
+    staged = [];
+    current = {
+      ...identity, contentFingerprint: currentFingerprint, status: fileStatus,
+      processingMetadata: { path: ["parseRunId"], equals: parseRunId },
+    };
+    if (file.projectId) {
+      await Promise.allSettled([invalidateSearchCache(file.projectId), invalidateFileSelectCache(file.projectId)]);
     }
-
-    if (chunksCreated && await isCurrent()) {
+    await discardResources(removed);
+    if (chunks && await isCurrent()) {
       const bailianKey = await getBailianKey(ctx.userId);
       let embeddingStatus: "missing" | "complete" | "partial" = "missing";
       if (bailianKey) {
@@ -207,16 +227,19 @@ export async function runParseStages(
             ? "complete"
             : "partial";
       }
-      // 向量索引状态写入文件元数据,前端可提示"检索索引不完整",
-      // 避免 embedding 缺失时向量检索静默降级而用户无感知。
-      await prisma.fileAsset.update({
-        where: current,
-        data: {
-          processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), {
-            embeddingStatus,
-          }),
-        },
-      });
+      // The expensive call can outlive a reparse or edit. Patch one JSON key
+      // on the exact version, without overwriting a newer lease or stage.
+      await prisma.$executeRaw`
+        UPDATE "FileAsset"
+        SET "processingMetadata" = jsonb_set("processingMetadata", '{embeddingStatus}', to_jsonb(${embeddingStatus}::text))
+        WHERE id = ${file.id} AND "userId" = ${ctx.userId}
+          AND "projectId" IS NOT DISTINCT FROM ${file.projectId}
+          AND "contentFingerprint" = ${currentFingerprint} AND status = ${fileStatus}
+          AND "processingMetadata"->>'parseRunId' = ${parseRunId}
+          AND "processingMetadata"->>'activeParseRunId' IS NULL
+          AND "enhancementStatus" NOT IN ('enhancing','enhanced')
+      `;
+      if (file.projectId && embeddingStatus !== "missing") await invalidateSearchCache(file.projectId);
     }
 
     if (file.projectId) {
@@ -225,34 +248,40 @@ export async function runParseStages(
         projectId: file.projectId,
       }).catch(() => {});
     }
+    return "committed";
   } catch (error) {
-    await discardResources(staged);
-    const message = error instanceof Error ? error.message : String(error);
-    await failDocumentParseRun({ id: parseRunId, errorMessage: message });
-    if (!await isCurrent()) return;
-    const failed = await prisma.fileAsset.update({
-      where: current,
-      data: {
-        status: "failed",
-        processingMetadata: mergeMetadata(freshMetadata(await readProcessingMetadata(file.id)), {
-          parsingStage: "failed",
-          parseError: message,
-          failedAt: new Date().toISOString(),
-        }),
-      },
-    }).catch(writeError => {
-      if (!isMissing(writeError)) throw writeError;
-      return null;
+    if (committed) {
+      logger.warn("文件已保存，后续索引更新未完成", { fileId: file.id });
+      return "committed";
+    }
+    if (commitAttempted && staged.length) {
+      // A dropped COMMIT response cannot justify deleting objects which may
+      // already back a readable file. On an unavailable DB, leave them intact.
+      const owned = await prisma.fileAssetResource.findMany({
+        where: { fileAssetId: file.id, id: { in: staged.map(r => r.id) } }, select: { id: true },
+      }).catch(() => null);
+      if (owned) {
+        const retained = new Set(owned.map(r => r.id));
+        await discardResources(staged.filter(r => !retained.has(r.id)));
+      }
+    } else {
+      await discardResources(staged);
+    }
+    await failDocumentParseRun({
+      id: parseRunId, errorMessage: error instanceof ParseInterrupted ? "导入已停止" : "解析未完成",
     });
-    if (failed) throw error;
+    if (error instanceof ParseInterrupted) throw error;
+    if (!await isCurrent()) return;
+    await guard();
+    throw error;
   }
 }
 
 export const PARSING_STAGES = {
   uploading: "上传文件中",
   converting: "转换格式中",
-  pending: "排队等待中",
-  model: "模型解析中",
+  pending: "等待解析",
+  model: "解析中",
   writing: "写入中",
   complete: "完成",
 } as const;
@@ -386,35 +415,42 @@ async function storeFileAssets(input: {
   userId: string;
   fileAssetId: string;
   assets: ParsedImageAsset[];
+  guard: () => Promise<void>;
 }): Promise<StoredFileAsset[]> {
   const stored: StoredFileAsset[] = [];
-  for (const asset of input.assets) {
-    const id = crypto.randomUUID();
-    const filename = path.posix.basename(asset.relativePath);
-    const object = await uploadObjectBuffer({
-      key: [
-        "users",
-        input.userId,
-        "file-assets",
-        input.fileAssetId,
-        "resources",
+  try {
+    for (const asset of input.assets) {
+      await input.guard();
+      const id = crypto.randomUUID();
+      const filename = path.posix.basename(asset.relativePath);
+      const object = await uploadObjectBuffer({
+        key: [
+          "users",
+          input.userId,
+          "file-assets",
+          input.fileAssetId,
+          "resources",
+          id,
+          filename,
+        ].join("/"),
+        mimeType: asset.mimeType,
+        buffer: asset.buffer,
+      });
+      stored.push({
         id,
-        filename,
-      ].join("/"),
-      mimeType: asset.mimeType,
-      buffer: asset.buffer,
-    });
-    stored.push({
-      id,
-      relativePath: asset.relativePath,
-      mimeType: asset.mimeType,
-      size: asset.buffer.length,
-      storageProvider: object.provider,
-      storagePath: object.key,
-      resourceUrl: `/api/files/${input.fileAssetId}/resources/${id}`,
-    });
+        relativePath: asset.relativePath,
+        mimeType: asset.mimeType,
+        size: asset.buffer.length,
+        storageProvider: object.provider,
+        storagePath: object.key,
+        resourceUrl: `/api/files/${input.fileAssetId}/resources/${id}`,
+      });
+    }
+    return stored;
+  } catch (error) {
+    await discardResources(stored);
+    throw error;
   }
-  return stored;
 }
 
 async function runDocumentPipelineForFile(
@@ -427,14 +463,15 @@ async function runDocumentPipelineForFile(
     processingMetadata: unknown;
   },
   userId: string,
-  project?: { projectId: string | null; attempt: number; current: Prisma.FileAssetWhereUniqueInput & { id: string }; isCurrent: () => Promise<boolean> }
+  project?: { projectId: string | null; attempt: number; current: Prisma.FileAssetWhereUniqueInput & { id: string }; isCurrent: () => Promise<boolean>; guard: () => Promise<void> }
 ): Promise<PipelineResult> {
   const read = () => readStoredObject({
     provider: file.storageProvider as StorageProvider,
     key: file.storagePath,
   });
   const scope = project?.projectId ? {
-    projectId: project.projectId, attempt: project.attempt, isCurrent: project.isCurrent, userId, fileId: file.id,
+    projectId: project.projectId, attempt: project.attempt, userId, fileId: file.id,
+    isCurrent: async () => { await project.guard(); return project.isCurrent(); },
   } : undefined;
   if (file.mimeType?.startsWith("image/")) {
     const image: PipelineResult = {
@@ -461,35 +498,46 @@ async function runDocumentPipelineForFile(
   };
 
   if (project) await updateStage(project.current, "model", { parser: "document-pipeline" });
-  let progressWrites = Promise.resolve();
-
-  const pipeline = new DocumentPipeline();
-  const result = await pipeline.run(input, (stage, progress) => {
-    const normalizedStage =
-      stage === "running" || stage === "converting"
-        ? "model"
-        : stage === "complete" || stage === "done"
-          ? "complete"
-          : stage;
-    if (project && normalizedStage !== "complete" && normalizedStage in PARSING_STAGES) {
-      progressWrites = progressWrites.then(() => updateStage(project.current, normalizedStage as keyof typeof PARSING_STAGES, {
-        ...(progress ? { current: progress.current, total: progress.total } : {}),
-      })).catch(() => {});
+  // Await polling callbacks so an acknowledged stop cannot be overwritten
+  // by an older progress write. A provider may not yet know the total.
+  let lastWrite = 0;
+  const progress = async (stage: string, pages?: { current: number; total: number }) => {
+    if (!project) return;
+    await project.guard();
+    if (stage === "done" || stage === "complete") return;
+    const normalized = stage === "running" || stage === "converting" ? "model" : stage;
+    if (!(normalized in PARSING_STAGES)) return;
+    await updateStage(project.current, normalized as keyof typeof PARSING_STAGES, {
+      ...(pages ? { current: pages.current, total: pages.total } : {}),
+    });
+    lastWrite = Date.now();
+  };
+  const local = () => localProjectPdf(data, async (current, total) => {
+    if (current === 1 || current === total || Date.now() - lastWrite >= 300) {
+      await progress("model", { current, total });
     }
-  }).finally(() => progressWrites).catch(async error => {
-    if (!scope || !(file.mimeType === "application/pdf" || /\.pdf$/i.test(file.originalName))) throw error;
-    return localProjectPdf(data).catch(() => { throw error; });
   });
+  const pipeline = new DocumentPipeline();
+  const result = await pipeline.run(input, progress).catch(async error => {
+    if (error instanceof ParseInterrupted || !scope ||
+        !(file.mimeType === "application/pdf" || /\.pdf$/i.test(file.originalName))) throw error;
+    await project?.guard();
+    return local();
+  });
+  await project?.guard();
   if (scope && result.metadata.sourceKind === "pdf" && !result.metadata.pageCount
       && result.blocks.every(block => block.type === "image" || block.type === "page-break")) {
     // Cloud extraction can succeed with only image links and no page layout.
     // Keep those resources and use the source PDF for physical page identity.
-    const local = await localProjectPdf(data).catch(() => null);
-    if (local) {
-      result.metadata.pageCount = local.metadata.pageCount;
-      result.structureBlocks = local.blocks;
-      result.blocks = [...result.blocks, ...local.blocks];
-      result.content = [result.content, local.content].filter(Boolean).join("\n\n");
+    const fallback = await local().catch(error => {
+      if (error instanceof ParseInterrupted) throw error;
+      return null;
+    });
+    if (fallback) {
+      result.metadata.pageCount = fallback.metadata.pageCount;
+      result.structureBlocks = fallback.blocks;
+      result.blocks = [...result.blocks, ...fallback.blocks];
+      result.content = [result.content, fallback.content].filter(Boolean).join("\n\n");
       result.metadata.parseWarnings.push("云解析无页结构，使用本地 PDF 页码");
     }
   }
@@ -521,12 +569,11 @@ async function replaceResources(
   fileAssetId: string,
   stored: Awaited<ReturnType<typeof storeFileAssets>>,
 ) {
-  if (!stored.length) return [];
   const old = await tx.fileAssetResource.findMany({
     where: { fileAssetId }, select: { storageProvider: true, storagePath: true },
   });
   if (old.length) await tx.fileAssetResource.deleteMany({ where: { fileAssetId } });
-  await tx.fileAssetResource.createMany({
+  if (stored.length) await tx.fileAssetResource.createMany({
     data: stored.map(({ id, relativePath, mimeType, size, storageProvider, storagePath }) => ({
       id, fileAssetId, relativePath, mimeType, size, storageProvider, storagePath,
     })),
@@ -556,26 +603,8 @@ export async function parseFileAsset(input: {
     return { fileId: file.id, projectId: file.projectId, status: file.status,
       metadata: file.processingMetadata, hasTextContent: !!file.textContent?.trim() };
   }
-  // Ensure a job exists and run it.
-  const job = await prisma.fileParseJob.upsert({
-    where: { fileAssetId: file.id },
-    create: {
-      userId: input.userId,
-      fileAssetId: file.id,
-      status: "pending",
-      stage: "pending",
-      attempt: 0,
-    },
-    update: {
-      status: "pending",
-      stage: "pending",
-      attempt: 0,
-      error: null,
-      completedAt: null,
-    },
-  });
-
-  await runFileParseJob(job.id);
+  const jobId = await queueReparse(file.id, input.userId);
+  if (jobId) await runFileParseJob(jobId);
 
   // Return latest state
   const updated = await prisma.fileAsset.findFirst({
@@ -609,5 +638,5 @@ export function startFileParseBatch(input: {
   userId: string;
   fileIds: string[];
 }) {
-  void dispatchJob({ kind: "document.parse", fileIds: input.fileIds, userId: input.userId });
+  return dispatchJob({ kind: "document.parse", fileIds: input.fileIds, userId: input.userId });
 }

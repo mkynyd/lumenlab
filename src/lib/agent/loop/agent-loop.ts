@@ -23,6 +23,8 @@ import type { DeepSeekMessage } from "@/lib/deepseek";
 
 export interface AgentLoopInput {
   directWord?: boolean;
+  /** Avoid exposing an answer through process text during a self-test. */
+  withholdSolutions?: boolean;
   longReview?: boolean;
   reviewTableOnly?: boolean;
   provider: ProviderAdapter;
@@ -96,10 +98,13 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   const result = await driveAgentLoop({
     ...input,
     onModelEvent(event) {
-      if (event.type !== "text_delta") input.onModelEvent?.(event);
+      if (event.type !== "text_delta" && !(input.withholdSolutions && event.type === "reasoning_delta")) {
+        input.onModelEvent?.(event);
+      }
     },
   });
-  if (result.status === "cancelled" || input.signal.aborted) return result;
+  if (result.status === "cancelled") return result;
+  if (input.signal.aborted) return cancelled(result.finalRound, result.usage ?? null);
   if (input.directWord && result.status === "completed" && result.stopReason !== "word_published") {
     throw new WordDeliveryError(!!result.finalRound.getTruncationReason?.());
   }
@@ -112,15 +117,15 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
       const { done, value } = await reader.read();
       if (done) break;
       if (value.type === "text_delta") text += value.text;
-      else events.push(value);
+      else if (!input.withholdSolutions || value.type !== "reasoning_delta") events.push(value);
     }
   } finally {
     reader.releaseLock();
   }
   const draft = sanitizeModelText(text);
   let answer = draft;
-  if (review && !input.directWord && result.status === "completed") {
-    if (!round.getTruncationReason?.()) {
+  if (review && !input.directWord && (result.status === "completed" || input.withholdSolutions)) {
+    if (input.withholdSolutions || !round.getTruncationReason?.()) {
       answer = await review(draft, input.signal);
     } else if (input.longReview) {
       // Keep the available text. Do not silently retry a billed long answer
@@ -128,13 +133,17 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
       answer = ["本次输出已截断，复习资料未生成完整。", draft].filter(Boolean).join("\n\n");
     }
   }
-  if (answer && !input.signal.aborted) {
+  if (input.signal.aborted) return cancelled(round, result.usage ?? null);
+  if (answer) {
     const delta = { type: "text_delta", text: answer } as const;
     const usage = events.findIndex(event => event.type === "usage");
     events.splice(usage < 0 ? events.length : usage, 0, delta);
     input.onModelEvent?.(delta);
   }
-  return { ...result, finalRound: { ...round, events: replay(events), getRawContent: () => answer } };
+  return { ...result, finalRound: {
+    ...round, events: replay(events), getRawContent: () => answer,
+    ...(input.withholdSolutions && { getRawReasoning: () => "" }),
+  } };
 }
 
 async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
@@ -151,9 +160,25 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
   let previousRoundProducedNewContent = true;
   const failedExecutionIds = new Set<string>();
   let loopUsage: AdapterUsage | null = null;
-  const captureRoundUsage = (round: ProviderRound) => {
-    const usage = round.getUsage();
-    if (usage) loopUsage = mergeAdapterUsage(loopUsage, usage);
+  // Providers may report usage before a malformed terminal event or cancellation.
+  // Meter every stream exactly once, including UI repair and forced final rounds.
+  const readMeteredRound = async (
+    request: ProviderRound, round: number,
+    read: (request: ProviderRound, round: number) => Promise<ProviderRound>,
+  ) => {
+    try {
+      return await read(request, round);
+    } finally {
+      const usage = request.getUsage();
+      if (usage) {
+        loopUsage = mergeAdapterUsage(loopUsage, usage);
+        try {
+          await input.onRoundUsage?.({ round, usage });
+        } catch {
+          // 计量失败不能中断回答，缺失由对账脚本暴露。
+        }
+      }
+    }
   };
 
   let roundUI: AgentLoopResult["intelligentUI"];
@@ -191,25 +216,12 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
     }
 
     try {
-      roundResult = await bufferModelRound(roundResult, round);
+      roundResult = await readMeteredRound(roundResult, round, bufferModelRound);
     } catch (error) {
       if (input.signal.aborted || isAbortError(error)) {
         return cancelled(roundResult, loopUsage);
       }
-      // A malformed terminal tool payload may still contain billed usage.
-      // This path exits before the usual per-round accounting below.
-      const usage = input.directWord && roundResult.getUsage();
-      if (usage) await input.onRoundUsage?.({ round, usage }).catch(() => undefined);
       throw error;
-    }
-    captureRoundUsage(roundResult);
-    const roundUsage = roundResult.getUsage();
-    if (roundUsage && input.onRoundUsage) {
-      try {
-        await input.onRoundUsage({ round, usage: roundUsage });
-      } catch {
-        // 计量失败不能中断回答；缺失由对账脚本暴露。
-      }
     }
     const normalizedCalls = roundResult.getToolCalls();
     if (input.directWord && (roundResult.getTruncationReason?.() || normalizedCalls.length !== 1 ||
@@ -246,10 +258,7 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
               model: input.model, messages: [{ role: "system", content: UI_REPAIR_PROMPT }, { role: "user", content: prompt }],
               thinkingEnabled: false, reasoningEffort: input.reasoningEffort, activeTools: [], attachments: [], signal: repairSignal,
             });
-            await bufferRound(request, repairSignal);
-            captureRoundUsage(request);
-            const usage = request.getUsage();
-            if (usage) await input.onRoundUsage?.({ round: repairRound, usage }).catch(() => undefined);
+            await readMeteredRound(request, repairRound, r => bufferRound(r, repairSignal));
             const original = roundUI?.surface.groups ?? [];
             const repaired = applyUIRepair(request.getRawContent(), original, candidates, ui.surfaceId, projectFiles);
             logger.info("intelligent UI repair completed", { executionId: input.context.agentExecutionId, repaired: Boolean(repaired) });
@@ -399,8 +408,12 @@ async function driveAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
     if (stopInstruction) {
       // 这一轮由 continueRound 产生、尚未经过 bufferRound,内容还没实时转发。
       // 缓冲并转发后再返回,保持"每一轮内容都实时送达"的契约。
-      roundResult = await bufferModelRound(roundResult, round + 1);
-      captureRoundUsage(roundResult);
+      try {
+        roundResult = await readMeteredRound(roundResult, round + 1, bufferModelRound);
+      } catch (error) {
+        if (input.signal.aborted || isAbortError(error)) return cancelled(roundResult, loopUsage);
+        throw error;
+      }
       return {
         status: "completed",
         finalRound: roundResult,

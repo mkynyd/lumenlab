@@ -67,7 +67,7 @@ describe("project file name resolution", () => {
     db.fileAsset.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([file]).mockResolvedValue([]);
     db.fileAsset.findFirst.mockResolvedValue(null);
     await expect(read(["f1"])).rejects.toThrow("找不到可读取");
-    expect(db.fileAsset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: "u", id: "f1" } }));
+    expect(db.fileAsset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: "u", id: "f1", status: { in: ["parsed", "partial", "parsed_partial"] } } }));
     await expect(read(["f1"])).rejects.toThrow("文件不在当前项目中");
     expect(db.documentParseRun.findFirst).not.toHaveBeenCalled();
   });

@@ -121,7 +121,13 @@ describe("durable Agent runtime bridge", () => {
   it("replays all 191 source links and a later extension without embedding private excerpts", async () => {
     const sources = Array.from({ length: 191 }, (_, i) => ({
       type: "project_file" as const, title: "信号与系统".repeat(30), fileId: String(i),
-      snippet: "private text", metadata: { private: true },
+      snippet: "private text", metadata: {
+        private: true,
+        tableCells: i === 0 ? [
+          { key: "f".repeat(32), page: 2, row: "private row", value: "private value", header: "private header" },
+          { key: "bad", page: -1 },
+        ] : [],
+      },
     }));
     const appendEvent = vi.fn();
     const handler = createDurableAgentExecutionHandler({ recordUsage: vi.fn(), run: vi.fn(async () => run(
@@ -140,6 +146,8 @@ describe("durable Agent runtime bridge", () => {
       expect(json.length).toBeLessThanOrEqual(18_000);
       expect(json).not.toContain("private");
       const event = JSON.parse(json);
+      const first = event.sources.find((source: { fileId: string }) => source.fileId === "0");
+      if (first) expect(first.metadata).toEqual({ tableRefs: [{ key: "f".repeat(32), page: 2 }] });
       if (!event.append && ids.length) {
         snapshots.push(ids);
         ids = [];

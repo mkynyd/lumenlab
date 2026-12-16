@@ -55,7 +55,17 @@ describe("resolveProviderApiKey with user API keys enabled", () => {
 
     expect(result).toBe("user-secret");
     expect(decryptKey).toHaveBeenCalledWith("user-encrypted");
-    expect(centralRepo.findAccess).not.toHaveBeenCalled();
+    expect(centralRepo.findAccess).toHaveBeenCalledWith("user-1", "deepseek");
+  });
+
+  it("does not load a personal key for a revoked user", async () => {
+    const keys = userKeyRepository({ encryptedKey: "user-encrypted" });
+    await expect(resolveProviderApiKey("user-1", "bailian", {
+      repository: repository({ accessStatus: "revoked", credentialProfile: null }),
+      decryptKey: vi.fn(),
+      userApiKeyRepository: keys,
+    })).rejects.toMatchObject({ code: "access_revoked" });
+    expect(keys.findUserApiKey).not.toHaveBeenCalled();
   });
 
   it("falls back to central credentials when user has no custom key", async () => {
@@ -83,7 +93,7 @@ describe("resolveProviderApiKey with user API keys enabled", () => {
 
     expect(result).toBe("central-secret");
     expect(userRepo.findUserApiKey).toHaveBeenCalledWith("user-1", "deepseek");
-    expect(centralRepo.findAccess).toHaveBeenCalledWith("user-1");
+    expect(centralRepo.findAccess).toHaveBeenCalledWith("user-1", "deepseek");
   });
 
   it("falls back to central credentials when user key decryption fails", async () => {

@@ -3,7 +3,6 @@
  * Every build gets a wall clock, a log cap and a scrubbed environment; a
  * timeout kills the whole process group instead of leaving orphan workers.
  */
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 
 export interface ProcessRunInput {
@@ -55,6 +54,9 @@ export function buildProcessEnv(cwd: string, environment: Partial<NodeJS.Process
 
 export async function runProcess(input: ProcessRunInput): Promise<ProcessRunResult> {
   input.signal?.throwIfAborted();
+  // These are host programs, not JavaScript entry points. Resolve the Node
+  // built-in at runtime so Turbopack does not trace every possible command.
+  const { spawn } = process.getBuiltinModule("node:child_process");
   const started = Date.now();
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxLogBytes = input.maxLogBytes ?? DEFAULT_MAX_LOG_BYTES;

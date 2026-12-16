@@ -1,25 +1,20 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { createDocumentChunks } from "@/lib/rag/vector-store";
-import { embedChunksForFile } from "@/lib/rag/embedding";
-import { getProviderApiKey } from "@/lib/data/provider-access";
-import { invalidateSearchCache } from "@/lib/cache/rag-search-cache";
-import { invalidateFileSelectCache } from "@/lib/cache/rag-file-select-cache";
+import { publishFileText, refreshFileSearch } from "@/lib/files/publish-text";
+import { isReadable } from "@/lib/files/import-status";
 import { FILE_CATEGORIES } from "@/lib/file-categories";
-import {
-  fallbackIndexMetadata,
-  refreshProjectIndex,
-} from "@/lib/rag/project-index";
+import { fallbackIndexMetadata } from "@/lib/rag/project-index";
 import { z } from "zod";
 import { logger } from "@/lib/logger";
 import { deleteFileAsset } from "@/lib/files/delete-file-asset";
-import { computeContentFingerprint } from "@/lib/files/content-fingerprint";
+import { textEditVersion } from "@/lib/files/content-fingerprint";
 import { PIPELINE_VERSION } from "@/lib/document-pipeline/version";
 
 const updateFileSchema = z
   .object({
-    textContent: z.string().min(1).max(500000).optional(),
+    textContent: z.string().max(500000).refine(value => value.trim().length > 0).optional(),
+    baseVersion: z.string().max(90).optional(),
     category: z.enum(FILE_CATEGORIES).nullable().optional(),
   })
   .refine((value) => value.textContent !== undefined || value.category !== undefined, {
@@ -48,6 +43,7 @@ export async function GET(
       mimeType: true,
       size: true,
       textContent: true,
+      enhancedContent: includeEnhanced,
       enhancementStatus: true,
       processingMetadata: true,
       status: true,
@@ -65,15 +61,6 @@ export async function GET(
     return NextResponse.json({ error: "文件不存在" }, { status: 404 });
   }
 
-  const enhancedContent = includeEnhanced
-    ? (
-        await prisma.fileAsset.findUnique({
-          where: { id: file.id },
-          select: { enhancedContent: true },
-        })
-      )?.enhancedContent ?? null
-    : undefined;
-
   return NextResponse.json({
     file: {
       id: file.id,
@@ -85,7 +72,8 @@ export async function GET(
       enhancementStatus: file.enhancementStatus,
       // stale 表示 AI 整理结果比正文旧，但仍是有内容的。
       hasEnhancedContent: ["enhanced", "stale"].includes(file.enhancementStatus),
-      ...(includeEnhanced ? { enhancedContent } : {}),
+      baseVersion: textEditVersion(file.textContent ?? ""),
+      ...(includeEnhanced ? { enhancedContent: file.enhancedContent ?? null } : {}),
       processingMetadata: file.processingMetadata,
       status: file.status,
       category: file.category,
@@ -113,16 +101,11 @@ export async function PATCH(
   const { id } = await params;
   const file = await prisma.fileAsset.findFirst({
     where: { id, userId: session.user.id },
-    include: {
-      resources: {
-        select: { storageProvider: true, storagePath: true },
-      },
-    },
   });
   if (!file) {
     return NextResponse.json({ error: "文件不存在" }, { status: 404 });
   }
-  const parsed = updateFileSchema.safeParse(await request.json());
+  const parsed = updateFileSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.flatten().fieldErrors },
@@ -130,105 +113,39 @@ export async function PATCH(
     );
   }
 
-  if (parsed.data.textContent !== undefined && !["parsed", "partial"].includes(file.status)) {
-    return NextResponse.json(
-      { error: "只有已解析文件可以修订解析内容" },
-      { status: 400 }
-    );
+  const { textContent, category, baseVersion } = parsed.data;
+  const categoryData = category !== undefined ? { category, categoryConfidence: null } : {};
+  if (textContent === undefined) {
+    await prisma.fileAsset.update({ where: { id, userId: session.user.id }, data: categoryData });
+    await refreshFileSearch(file);
+    return NextResponse.json({ success: true, enhancementStatus: file.enhancementStatus });
   }
+  if (!isReadable(file)) {
+    return NextResponse.json({ error: "只有已解析文件可以修订解析内容" }, { status: 400 });
+  }
+  const conflict = () => NextResponse.json({
+    error: "正文已有更新，草稿仍在。请先复制修订内容，再重新打开资料核对。",
+  }, { status: 409 });
+  if (baseVersion && baseVersion !== textEditVersion(file.textContent ?? "")) return conflict();
 
-  const correctedIndexMetadata =
-    parsed.data.textContent !== undefined
-      ? fallbackIndexMetadata({
-          filename: file.originalName,
-          content: parsed.data.textContent,
-        })
-      : null;
-
-  const currentFingerprint =
-    parsed.data.textContent !== undefined
-      ? computeContentFingerprint(parsed.data.textContent)
-      : null;
-  const correctedAt = new Date().toISOString();
-  await prisma.fileAsset.update({
-    where: { id: file.id },
-    data: {
-      ...(parsed.data.textContent !== undefined && {
-        textContent: parsed.data.textContent,
-        enhancementStatus: file.enhancedContent ? "stale" : "none",
-        contentFingerprint: currentFingerprint,
-        processingMetadata: {
-          ...(file.processingMetadata && typeof file.processingMetadata === "object"
-            ? file.processingMetadata
-            : {}),
-          ...correctedIndexMetadata,
-          // 手工修订后的内容已经是当前格式，写新版本号避免展示层再当旧格式还原一次
-          pipelineVersion: PIPELINE_VERSION,
-          // The edited transcript has no physical page map. Do not reuse the old OCR pages.
-          parseRunId: null,
-          correctedAt,
-          embeddingStatus: "partial",
-        },
-      }),
-      ...(parsed.data.category !== undefined && {
-        category: parsed.data.category,
-        categoryConfidence: null,
-      }),
-    },
-  });
-  if (parsed.data.textContent !== undefined) {
-    await createDocumentChunks({
-      fileAssetId: file.id,
-      projectId: file.projectId,
-      userId: session.user.id,
-      textContent: parsed.data.textContent,
-      title: file.originalName,
+  const enhancementStatus = file.enhancedContent ? "stale" : "none";
+  const previous = file.processingMetadata;
+  try {
+    const saved = await publishFileText({
+      file, content: textContent,
+      version: { correctedAt: new Date().toISOString(), updatedAt: file.updatedAt },
+      data: { textContent, enhancementStatus, ...categoryData },
+      metadata: {
+        ...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),
+        ...fallbackIndexMetadata({ filename: file.originalName, content: textContent }),
+        pipelineVersion: PIPELINE_VERSION,
+      },
     });
-    // 手工修订 OCR 后同步重建向量:此前新 chunk 全部无 embedding,
-    // 向量检索会静默退化。失败只记录,不影响修订本身。
-    const bailianKey = await getProviderApiKey(
-      session.user.id,
-      "bailian"
-    ).catch(() => undefined);
-    if (bailianKey) {
-      const stats = await embedChunksForFile({
-        fileAssetId: file.id,
-        apiKey: bailianKey,
-      }).catch((error) => {
-        logger.warn("手工修订后向量重建失败", {
-          fileId: file.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      });
-      if (stats) {
-        // A late embedding completion must not restore a pre-edit parseRunId
-        // or replace metadata belonging to a newer correction or reparse.
-        const state = stats.total > 0 && stats.embedded === stats.total ? "complete" : "partial";
-        await prisma.$executeRaw`
-          UPDATE "FileAsset"
-          SET "processingMetadata" = jsonb_set("processingMetadata", '{embeddingStatus}', to_jsonb(${state}::text))
-          WHERE id = ${file.id} AND "userId" = ${session.user.id}
-            AND "contentFingerprint" = ${currentFingerprint}
-            AND "processingMetadata"->>'correctedAt' = ${correctedAt}
-            AND "processingMetadata"->>'parseRunId' IS NULL
-        `.catch(() => {});
-      }
-    }
+    if (!saved) return conflict();
+    return NextResponse.json({ success: true, enhancementStatus });
+  } catch {
+    return NextResponse.json({ error: "无法确认修订已保存，草稿仍在，请稍后核对。" }, { status: 503 });
   }
-  if (file.projectId) {
-    await refreshProjectIndex({
-      userId: session.user.id,
-      projectId: file.projectId,
-    }).catch(() => {});
-    await invalidateSearchCache(file.projectId);
-    await invalidateFileSelectCache(file.projectId);
-  }
-
-  return NextResponse.json({
-    success: true,
-    enhancementStatus: file.enhancedContent ? "stale" : "none",
-  });
 }
 
 export async function DELETE(

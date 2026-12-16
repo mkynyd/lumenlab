@@ -37,6 +37,9 @@ export interface ConversationDetail extends ConversationSummary {
 }
 
 export interface ProjectFile {
+  importBatchId?: string | null;
+  importIndex?: number | null;
+  parseJob?: { status: string; stage: string } | null;
   id: string;
   filename: string;
   originalName: string;
@@ -194,6 +197,9 @@ export type FileLibraryMimeGroup =
   | "code";
 
 export type FileLibraryStatus =
+  | "stored"
+  | "partial"
+  | "paused"
   | "parsing"
   | "parsed"
   | "warning"
@@ -206,6 +212,7 @@ export type FileLibrarySort = "relevance" | "recent" | "name";
 export type FileLibraryMatchKind = "filename" | "project" | "category" | "content";
 
 export interface FileLibraryItem {
+  parseError?: string | null;
   id: string;
   originalName: string;
   filename: string;

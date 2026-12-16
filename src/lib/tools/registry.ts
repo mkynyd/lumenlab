@@ -447,13 +447,21 @@ const TOOLS: ToolMetadata[] = [
   {
     toolId: "document.visual",
     name: "读取文档图像",
-    description: "在文本提取失败或必须核对原图时读取选定文件的一页或一个图片对象。返回可引用的观察，按次使用视觉模型。",
+    description: "核对项目原图（第 1 页）、文档一页或嵌入图片。看不清局部时可传 region，保留全图并放大该区域。已随消息提供且清晰的图片无需重读。",
     inputSchema: {
       type: "object",
       properties: {
         fileId: { type: "string" },
         page: { type: "integer", minimum: 1 },
         objectId: { type: "string" },
+        region: {
+          type: "object", description: "仅在需要局部放大时填写。以左上角为原点，x、y、宽、高均为占整图的百分数。",
+          properties: {
+            x: { type: "number", minimum: 0, maximum: 99 }, y: { type: "number", minimum: 0, maximum: 99 },
+            width: { type: "number", minimum: 1, maximum: 100 }, height: { type: "number", minimum: 1, maximum: 100 },
+          },
+          required: ["x", "y", "width", "height"], additionalProperties: false,
+        },
         query: { type: "string", minLength: 1, maxLength: 500 },
       },
       required: ["fileId", "query"],
@@ -1107,7 +1115,8 @@ export function registerBuiltinTools(): void {
   }
 
   const projectScope = (current: string | undefined, requested: unknown) => {
-    if (!current || (requested !== undefined && requested !== current)) {
+    // Some adapters emit an empty string for an omitted optional property.
+    if (!current || (requested !== undefined && requested !== "" && requested !== current)) {
       throw new Error("只能读取当前项目的资料");
     }
     return current;
@@ -1214,7 +1223,7 @@ export function registerBuiltinTools(): void {
   registerToolHandler("document.walk", knowledgeHandler("document.walk"));
   registerToolHandler("document.visual", async (ctx, args) => inspectDocumentVisual(ctx, {
     fileId: String(args.fileId ?? ""), page: numberArg(args.page), objectId: args.objectId ? String(args.objectId) : undefined,
-    query: String(args.query ?? ""),
+    query: String(args.query ?? ""), region: args.region,
   }));
 
   registerToolHandler("artifact.compose", async (ctx, args) => {

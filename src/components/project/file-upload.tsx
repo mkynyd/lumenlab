@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { CloudUpload, WarningTriangle } from "iconoir-react";
 import { FILE_CATEGORIES, type FileCategory } from "@/lib/file-categories";
-import { useUploadFiles } from "@/lib/hooks/use-project-files";
-import { LoadingIndicator } from "@/components/workbench/loading-indicator";
+import { useFileTransfers, type FailedTransfer } from "@/lib/hooks/use-project-files";
+import { TransferFailures, UploadProgress } from "@/components/files/upload-progress";
+import { ACCEPT_ATTRIBUTE, validateUploadBatch } from "@/lib/files/allowed-extensions";
 import { Button } from "@/components/ui/button";
 import { Stepper } from "@/components/ui/stepper";
 import {
@@ -30,22 +31,6 @@ interface FileUploadProps {
   triggerClassName?: string;
 }
 
-const ALLOWED_TYPES = [
-  ".txt", ".md", ".csv", ".json",
-  ".ts", ".tsx", ".js", ".jsx", ".py",
-  ".c", ".cpp", ".h", ".java", ".sql",
-  ".html", ".css",
-  ".pdf",
-  ".png", ".jpg", ".jpeg", ".webp",
-  // Microsoft Office / WPS / iWork
-  ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-  ".wps", ".et", ".dps",
-  ".pages", ".numbers", ".key",
-];
-
-const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
-const MAX_TOTAL_SIZE = 300 * 1024 * 1024; // 300MB
-
 const CATEGORY_DESCRIPTIONS: Record<FileCategory, string> = {
   试卷: "考试、测验、习题集等题目材料",
   作业: "需要完成的作业与课后练习",
@@ -68,75 +53,43 @@ export function FileUpload({
   const [dragging, setDragging] = useState(false);
   const [step, setStep] = useState(0);
   const [category, setCategory] = useState<FileCategory | null>(null);
-  const [failedFiles, setFailedFiles] = useState<File[]>([]);
-  const [successCount, setSuccessCount] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const uploadMutation = useUploadFiles(projectId);
+  const uploads = useFileTransfers(projectId);
 
-  const resetState = useCallback(() => {
-    setFailedFiles([]);
-    setSuccessCount(0);
+  function resetState() {
+    uploads.reset();
     setStep(0);
     setCategory(null);
     setError(null);
     setDragging(false);
-  }, []);
+  }
 
   function handleOpenChange(next: boolean) {
-    if (uploadMutation.isPending) return;
+    if (uploads.isPending) return;
     setOpen(next);
     if (!next) resetState();
   }
 
-  const uploadFiles = useCallback(
-    async (files: File[]) => {
-      if (uploadMutation.isPending) return;
-      if (!category) {
-        setError("请先选择文件分类");
-        setStep(0);
-        return;
-      }
-      setError(null);
-
-      const oversized = files.filter((f) => f.size > MAX_FILE_SIZE);
-      if (oversized.length > 0) {
-        setError(
-          `超过 50MB 限制: ${oversized.map((f) => f.name).join(", ")}`
-        );
-        return;
-      }
-
-      const totalSize = files.reduce((sum, f) => sum + f.size, 0);
-      if (totalSize > MAX_TOTAL_SIZE) {
-        setError(
-          `单次上传总大小超过 300MB 限制（当前 ${(totalSize / 1024 / 1024).toFixed(1)}MB）`
-        );
-        return;
-      }
-
-      try {
-        const result = await uploadMutation.mutateAsync({ files, category });
-        setFailedFiles(result.errors.map((item) => files[item.index]));
-        setSuccessCount((count) => count + result.files.length);
-        if (result.errors.length > 0) {
-          const errorMsgs = result.errors.map(
-            (e) => `${e.name}: ${e.error}`
-          );
-          setError(errorMsgs.join("; "));
-        }
-        if (result.files.length > 0) {
-          onUploaded();
-          if (result.errors.length === 0) {
-            setOpen(false);
-            resetState();
-          }
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "上传失败，请重试");
-      }
-    },
-    [category, onUploaded, uploadMutation, resetState]
-  );
+  async function uploadFiles(files: File[], kind = category, previous?: FailedTransfer) {
+    if (uploads.isPending) return;
+    if (!kind) {
+      setError("请先选择文件分类");
+      setStep(0);
+      return;
+    }
+    const batch = validateUploadBatch(files);
+    if (!batch.ok) {
+      setError(batch.error);
+      return;
+    }
+    setError(null);
+    const result = await uploads.transfer(files, kind, previous);
+    if (result?.accepted) onUploaded();
+    if (result?.complete) {
+      setOpen(false);
+      resetState();
+    }
+  }
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files || []);
@@ -155,7 +108,7 @@ export function FileUpload({
     }
   }
 
-  const uploading = uploadMutation.isPending;
+  const uploading = uploads.isPending;
 
   const steps = [
     {
@@ -202,7 +155,9 @@ export function FileUpload({
       description: "拖入或选择文件",
       content: (
         <>
-          <div
+          <button
+            type="button"
+            disabled={uploading}
             onDragOver={(e) => {
               e.preventDefault();
               setDragging(true);
@@ -210,7 +165,7 @@ export function FileUpload({
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
             className={cn(
-              "flex min-h-40 cursor-pointer flex-col items-center justify-center rounded-[var(--radius-lg)] px-4 py-6 text-center",
+              "flex min-h-40 w-full cursor-pointer flex-col items-center justify-center rounded-[var(--radius-lg)] px-4 py-6 text-center",
               "transition-[background-color] duration-150",
               dragging
                 ? "bg-[var(--color-project-surface-active)]"
@@ -219,12 +174,7 @@ export function FileUpload({
             onClick={() => inputRef.current?.click()}
           >
             {uploading ? (
-              <LoadingIndicator
-                size="sm"
-                variant="orbit"
-                label="上传中"
-                detail="准备进入解析队列"
-              />
+              <UploadProgress percent={uploads.percent} />
             ) : (
               <>
                 <CloudUpload
@@ -237,14 +187,14 @@ export function FileUpload({
                   点击选择文件，或拖入此区域
                 </span>
                 <span className="mt-1 text-xs text-[var(--color-text-tertiary)]">
-                  PDF、Office/WPS、图片、文本/代码；单次最多 50 个文件，单个 ≤ 50MB，总计 ≤ 300MB
+                  PDF、Office、WPS、图片、文本或代码
                 </span>
               </>
             )}
-          </div>
+          </button>
 
           {error && (
-            <div className="flex items-start gap-1 text-xs text-[var(--color-error)]">
+            <div role="alert" className="flex max-h-32 items-start gap-1 overflow-y-auto text-xs [overflow-wrap:anywhere] text-[var(--color-error)]">
               <WarningTriangle
                 width={12}
                 height={12}
@@ -255,14 +205,14 @@ export function FileUpload({
             </div>
           )}
 
-          {successCount > 0 && <p role="status" className="text-sm">已上传 {successCount} 个文件</p>}
-          {failedFiles.length > 0 && <Button variant="secondary" disabled={uploading} onClick={() => void uploadFiles(failedFiles)}>重试失败的 {failedFiles.length} 个文件</Button>}
+          {uploads.succeeded > 0 && <p role="status" className="text-sm">已上传 {uploads.succeeded} 份文件</p>}
+          <TransferFailures failed={uploads.failed} busy={uploading} onRetry={(item, file) => void uploadFiles(file ? [file] : item.files, item.category, item)} />
 
           <input
             ref={inputRef}
             type="file"
             className="hidden"
-            accept={ALLOWED_TYPES.join(",")}
+            accept={ACCEPT_ATTRIBUTE}
             multiple
             onChange={handleChange}
           />
@@ -291,23 +241,23 @@ export function FileUpload({
               </Button>
             </DialogTrigger>
           </TooltipTrigger>
-          <TooltipContent side="bottom">上传资料</TooltipContent>
+          <TooltipContent side="top" className="pointer-events-none">上传资料</TooltipContent>
         </Tooltip>
       </TooltipProvider>
       <DialogContent
         className={cn(
-          "max-w-[min(720px,calc(100vw-2rem))] sm:max-w-[720px]",
+          "max-h-[calc(100dvh-2rem)] max-w-[min(720px,calc(100vw-2rem))] overflow-y-auto sm:max-w-[720px]",
           className
         )}
       >
         <DialogHeader>
           <DialogTitle>上传资料</DialogTitle>
           <DialogDescription>
-            先选资料分类，再上传文件。当前分类：
+            分类{" "}
             <span className="font-medium text-[var(--color-text-primary)]">
               {category || "未选择"}
             </span>
-            。支持 PDF、Office/WPS、图片、文本/代码，单次最多 50 个，单个 ≤ 50MB，总计 ≤ 300MB。
+            · 单次最多 50 份，每份 50 MB，总计 300 MB
           </DialogDescription>
         </DialogHeader>
         <Stepper

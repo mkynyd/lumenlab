@@ -1,17 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-// jsdom 无 canvas 实现，mock 掉 thinking-orbs 只保留 props 透传
-vi.mock("thinking-orbs", () => ({
-  ThinkingOrb: (props: { state?: string; size?: number; speed?: number }) => (
-    <canvas
-      data-testid="thinking-orb"
-      data-state={props.state}
-      data-size={props.size}
-      data-speed={props.speed}
-    />
-  ),
-}));
+vi.mock("thinking-orbs", () => import("@/test/thinking-orbs"));
 
 import { LoadingIndicator } from "./loading-indicator";
 

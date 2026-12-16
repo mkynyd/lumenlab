@@ -145,9 +145,11 @@ response-stream.ts
 | 文件类型 | 解析路径 |
 |---|---|
 | 文本、Markdown、CSV、代码 | 本地读取 UTF-8 文本 |
-| 图片 | 不解析：标记为 `direct-image` 后直接作为原始资源交给所选多模态模型 |
-| PDF（上限 200 MB） | MinerU 解析 |
+| 图片 | 保留原图，可补充视觉转写。按文件名称或用户选区读取原图和局部 |
+| 项目 PDF（单份 50 MB） | 优先使用 MinerU，支持的文件可本地提取文字层 |
 | Office / WPS / iWork | MinerU 解析 Markdown，图片保存为 `FileAssetResource` |
+
+`FileImportBatch` 用账户、项目和请求标识确定批次。每份文件在同一批次内占一个唯一序号。`FileParseJob` 以租约和状态条件领取。停止时暂停队列，并让运行项在安全点交回。按服务端已提交的结果恢复，过期进程不能覆盖新结果。各批次可以独立推进。
 
 可提取正文的资料在解析完成后写入 `DocumentParseRun` / `DocumentPage` / `DocumentObject`，刷新 `ProjectIndex`、创建 `DocumentChunk`，并在凭据可用时通过百炼 `qwen3-vl-embedding` 生成 1024 维向量。`direct-image` 保留原图供模型读取。聊天附件与学习扫描使用独立管线，见[资料与 RAG](../guides/files-and-rag.md)。
 

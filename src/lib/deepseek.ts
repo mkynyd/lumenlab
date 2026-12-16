@@ -1,3 +1,4 @@
+import { runBackgroundRequest, type BackgroundScope } from "@/lib/models/background-usage";
 import {
   buildDeepSeekResponsesBody,
   buildQwenResponsesBody,
@@ -25,10 +26,7 @@ import {
 const ACTIVE_DEEPSEEK_MODEL = DEFAULT_CHAT_MODEL;
 
 /**
- * One-shot calls follow the model catalog's provider, so after the Ark
- * migration they hit Ark with an Ark key instead of the retired direct
- * DeepSeek endpoint. Unknown/legacy ids keep the compatibility route.
- */
+ * One-shot calls follow the current catalog. Legacy ids use the active model.\n */
 function resolveOneShotRoute(model: string): {
   provider: ResponsesProvider;
   wireModel: string;
@@ -215,20 +213,31 @@ function responsesToolChoice(
 async function postOneShotResponse(
   apiKey: string,
   route: ReturnType<typeof resolveOneShotRoute>,
-  input: Parameters<typeof buildDeepSeekResponsesBody>[0]
+  input: Parameters<typeof buildDeepSeekResponsesBody>[0],
+  scope: BackgroundScope,
+  logicalModel: string
 ) {
-  return postResponses({
+  return runBackgroundRequest({
+    ...scope, model: getModelCatalogEntry(logicalModel)?.enabled ? logicalModel : ACTIVE_DEEPSEEK_MODEL,
+    provider: route.provider, providerModelId: route.wireModel, callRole: "auxiliary",
+  }, () => postResponses({
     baseUrl: resolveResponsesBaseUrl(route.provider),
     apiKey,
     body: buildOneShotBody(route.provider, { ...input, model: route.wireModel }),
     timeoutMs: 120_000,
-  });
+  }), response => ({
+      requestId: response.id, input: response.usage?.input_tokens,
+      cached: response.usage?.input_tokens_details?.cached_tokens, output: response.usage?.output_tokens,
+      reasoning: response.usage?.output_tokens_details?.reasoning_tokens, total: response.usage?.total_tokens,
+      status: response.status === "completed" ? "completed" : response.status === "incomplete" ? "incomplete" : "failed",
+    }));
 }
 
 export async function createTextMessage(
   apiKey: string,
   options: {
     model?: string;
+    usageScope: BackgroundScope;
     system: string;
     prompt: string;
     maxTokens?: number;
@@ -251,7 +260,7 @@ export async function createTextMessage(
       reasoningEffort: "high",
       maxOutputTokens: options.maxTokens || 4096,
       temperature: options.temperature ?? 0.3,
-    });
+    }, options.usageScope, model);
     return requireCompletedResponse(response);
   } catch (error) {
     throw toDeepSeekError(error);
@@ -265,7 +274,7 @@ export async function createTextMessage(
  */
 export async function completeChat(
   apiKey: string,
-  params: DeepSeekRequest
+  params: DeepSeekRequest & { usageScope: BackgroundScope }
 ): Promise<{
   content: string;
   reasoningContent?: string;
@@ -282,7 +291,7 @@ export async function completeChat(
       maxOutputTokens: params.max_tokens || 4096,
       tools: params.tools,
       toolChoice: responsesToolChoice(params.tool_choice),
-    });
+    }, params.usageScope, params.model);
     const content = sanitizeModelText(requireCompletedResponse(response));
     const reasoningContent = sanitizeModelText(responseReasoning(response));
     const usage = response.usage ? mapResponsesUsage(response.usage) : null;

@@ -22,6 +22,8 @@ import {
   WarningTriangle,
 } from "iconoir-react";
 import { LoadingIndicator } from "@/components/workbench/loading-indicator";
+import { compactCommand } from "@/lib/chat/compact-command";
+import { ContextBudgetWarning } from "@/components/chat/context-budget-warning";
 import {
   useChat,
   type SendMessageInput,
@@ -36,6 +38,8 @@ import type { ProjectType } from "@/components/chat/quick-task-bar";
 import { ArtifactLibrary } from "@/components/artifact/artifact-library";
 import { VectorLibraryView } from "@/components/vector-library/vector-library-view";
 import { useProject } from "@/lib/hooks/use-projects";
+import { useProjectFiles } from "@/lib/hooks/use-project-files";
+import { materialScope } from "@/lib/files/import-status";
 import {
   conversationQueryOptions,
   useDeleteConversation,
@@ -86,26 +90,47 @@ const SUGGESTED_PROMPTS: Record<ProjectType, string[]> = {
  */
 function IncomingFileContext({
   onFile,
+  onImports,
+  onConversation,
   onQuestion,
 }: {
   onFile: (fileId: string) => void;
+  onImports: () => void;
+  onConversation: (id: string) => void;
   onQuestion: (question: string) => void;
 }) {
   const searchParams = useSearchParams();
   const fileId = searchParams.get("file");
+  const imports = searchParams.get("imports") === "1";
   const question = searchParams.get("q");
+  const conversation = searchParams.get("conversation");
   const appliedKey = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!fileId && !question) return;
-    const key = `${fileId ?? ""}|${question ?? ""}`;
+    if (!fileId && !question && !imports && !conversation) {
+      appliedKey.current = null;
+      return;
+    }
+    const key = JSON.stringify([fileId, question, imports, conversation]);
     if (appliedKey.current === key) return;
     appliedKey.current = key;
+    if (conversation && !question && !fileId && !imports) onConversation(conversation);
+    if (imports) onImports();
     if (fileId) onFile(fileId);
     if (question) onQuestion(question);
-  }, [fileId, question, onFile, onQuestion]);
+  }, [fileId, question, imports, conversation, onConversation, onFile, onQuestion, onImports]);
 
   return null;
+}
+
+function setConversationLocation(id?: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("file");
+  url.searchParams.delete("q");
+  url.searchParams.delete("imports");
+  if (id) url.searchParams.set("conversation", id);
+  else url.searchParams.delete("conversation");
+  if (url.href !== window.location.href) window.history.replaceState(null, "", url);
 }
 
 export default function ProjectDetailPage() {
@@ -115,8 +140,10 @@ export default function ProjectDetailPage() {
   const projectQuery = useProject(projectId);
   const saveArtifactMutation = useSaveArtifact(projectId);
   const deleteConversationMutation = useDeleteConversation();
-  const project = projectQuery.data || null;
-  const refetchProject = projectQuery.refetch;
+  const filesQuery = useProjectFiles(projectQuery.data?.id, projectQuery.data?.files);
+  const project = projectQuery.data
+    ? { ...projectQuery.data, files: filesQuery.data ?? projectQuery.data.files }
+    : null;
   const isLoading = projectQuery.isPending;
   const [desktopProjectSidebarOpen, setDesktopProjectSidebarOpen] =
     useState(true);
@@ -128,9 +155,13 @@ export default function ProjectDetailPage() {
   const [showArtifacts, setShowArtifacts] = useState(false);
   const [showVectorLibrary, setShowVectorLibrary] = useState(false);
   const [artifactRefreshKey, setArtifactRefreshKey] = useState(0);
+  const scope = useMemo(
+    () => materialScope(filesQuery.data ?? projectQuery.data?.files ?? [], selectedFileIds),
+    [filesQuery.data, projectQuery.data?.files, selectedFileIds],
+  );
   const selectedFileIdList = useMemo(
-    () => Array.from(selectedFileIds),
-    [selectedFileIds]
+    () => [...selectedFileIds],
+    [selectedFileIds],
   );
 
   // Chat state
@@ -138,14 +169,11 @@ export default function ProjectDetailPage() {
   const [chatAttachments, setChatAttachments] = useState<FileAttachment[]>([]);
   const [userSkillValue, setUserSkillValue] =
     useState<SkillSelectorValue>("auto");
-  const [pendingMessageQueue, setPendingMessageQueue] = useState<
-    SendMessageInput[]
-  >([]);
-  const drainingQueueRef = useRef(false);
   const lastSelectedFileIndexRef = useRef<number | null>(null);
   const {
     messages,
     intelligentUIStream,
+    contextBudget,
     isStreaming,
     error,
     usage,
@@ -172,12 +200,34 @@ export default function ProjectDetailPage() {
     selectedFileIds: selectedFileIdList,
     mode: (project?.type as ProjectType | undefined) ?? "general",
   });
+  const loadGeneration = useRef(0);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (conversationId) setConversationLocation(conversationId);
+  }, [conversationId]);
+  useEffect(() => {
+    if (!mobileProjectSidebarOpen) return;
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const onResize = () => { if (desktop.matches) setMobileProjectSidebarOpen(false); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || desktop.matches || event.key !== "Escape" ||
+          document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      setMobileProjectSidebarOpen(false);
+      toggleRef.current?.focus();
+    };
+    const frame = requestAnimationFrame(() => drawerRef.current?.querySelector<HTMLButtonElement>("button[aria-pressed=true]")?.focus());
+    window.addEventListener("keydown", onKey);
+    desktop.addEventListener("change", onResize);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKey);
+      desktop.removeEventListener("change", onResize);
+    };
+  }, [mobileProjectSidebarOpen]);
   const onIntelligentDraft = useCallback((text: string) => {
     setChatInputValue((current) => current.trim() ? `${current}\n${text}` : text);
   }, []);
-  const hasParsingFiles = Boolean(
-    project?.files.some((file) => file.status === "parsing")
-  );
   const recoverIntelligentUI = messages.some((message) => message.isStreaming && message.intelligentUIStreaming);
   const hasBackgroundPendingMessage = messages.some(
     (message) =>
@@ -233,57 +283,13 @@ export default function ProjectDetailPage() {
   }
 
   useEffect(() => {
-    fetch("/api/files/cleanup-stale", { method: "POST" })
-      .then(() => refetchProject())
+    void fetch("/api/files/cleanup-stale", { method: "POST" })
+      .then(response => response.ok ? response.json() : null)
+      .then(result => {
+        if (result?.cleaned) return queryClient.invalidateQueries({ queryKey: queryKeys.projects.files(projectId) });
+      })
       .catch(() => {});
-  }, [projectId, refetchProject]);
-
-  useEffect(() => {
-    if (!hasParsingFiles) return;
-    const timer = window.setInterval(() => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.files(projectId),
-      });
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [hasParsingFiles, projectId, queryClient]);
-
-  useEffect(() => {
-    if (
-      hasParsingFiles ||
-      isStreaming ||
-      pendingMessageQueue.length === 0 ||
-      drainingQueueRef.current
-    ) {
-      return;
-    }
-
-    drainingQueueRef.current = true;
-    const queue = [...pendingMessageQueue];
-    setPendingMessageQueue([]);
-    void (async () => {
-      for (const item of queue) {
-        await sendMessage(item);
-      }
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(projectId),
-      });
-      drainingQueueRef.current = false;
-    })().catch((err) => {
-      setFileMessage(err instanceof Error ? err.message : "队列消息发送失败");
-      drainingQueueRef.current = false;
-    });
-  }, [
-    hasParsingFiles,
-    isStreaming,
-    pendingMessageQueue,
-    projectId,
-    queryClient,
-    sendMessage,
-  ]);
+  }, [projectId, queryClient]);
 
   useEffect(() => {
     if (!emptyForegroundPersistedMessageKey) return;
@@ -415,13 +421,12 @@ export default function ProjectDetailPage() {
     if (action === "delete") {
       setSelectedFileIds(new Set());
     }
-    await projectQuery.refetch();
-    await queryClient.invalidateQueries({
-      queryKey: queryKeys.projects.files(projectId),
-    });
-    await queryClient.invalidateQueries({
-      queryKey: queryKeys.projects.all,
-    });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(projectId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.files(projectId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all, exact: true }),
+      queryClient.invalidateQueries({ queryKey: ["files", "library"] }),
+    ]);
   }
 
   async function handleBatchReparseFailed() {
@@ -482,15 +487,13 @@ export default function ProjectDetailPage() {
     setFileMessage("已保存到成果库");
   }
 
-  async function sendOrQueue(input: SendMessageInput) {
-    if (hasParsingFiles) {
-      setPendingMessageQueue((current) => [
-        ...current,
-        { ...input, selectedFileIds: selectedFileIdList },
-      ]);
-      setFileMessage("文件解析中，请稍候...");
-      return;
+  async function sendWithMaterials(input: SendMessageInput) {
+    if (compactCommand(input) !== null) return sendMessage(input);
+    if (selectedFileIds.size && !scope.ready.length && input.materialScope !== "none") {
+      setFileMessage("所选资料还不能读取，请继续导入或更改选择");
+      return false;
     }
+    loadGeneration.current++;
     const sent = await sendMessage(input);
     if (sent === false) return false;
     await queryClient.invalidateQueries({
@@ -502,7 +505,7 @@ export default function ProjectDetailPage() {
   }
 
   async function handleSend(content: string, attachments: FileAttachment[], onAccepted?: () => void) {
-    return sendOrQueue(withSkillSelection({ content, attachments, onAccepted: () => {
+    return sendWithMaterials(withSkillSelection({ content, attachments, onAccepted: () => {
       setChatInputValue((current) => current === content ? "" : current);
       setChatAttachments((current) => current === attachments ? [] : current);
       onAccepted?.();
@@ -510,22 +513,18 @@ export default function ProjectDetailPage() {
   }
 
   async function handleQuickTaskSend(input: QuickTaskSendInput) {
-    setChatInputValue("");
     const materialScope = input.materialScope ?? "project-corpus";
     // 快捷任务依赖项目已解析资料，无可用资料时直接前置拦截，
     // 避免请求进入后端后在 durable 执行中空转重试。
     if (materialScope !== "none") {
-      const hasReadableMaterial = (project?.files ?? []).some(
-        (file) => file.status === "parsed" || file.status === "partial"
-      );
-      if (!hasReadableMaterial) {
+      if (!scope.ready.length) {
         setFileMessage(
-          "当前项目还没有可读取的资料，请先上传资料并等待解析完成后再试。"
+          selectedFileIds.size ? "所选资料还不能读取，请继续导入或更改选择" : "还没有可读取的资料"
         );
         return;
       }
     }
-    await sendOrQueue(
+    await sendWithMaterials(
       withSkillSelection({
         content: input.label,
         hiddenPrompt: input.prompt,
@@ -536,18 +535,20 @@ export default function ProjectDetailPage() {
   }
 
   async function handleSuggestedPromptSend(content: string) {
-    await sendOrQueue(
+    await sendWithMaterials(
       withSkillSelection({ content, attachments: chatAttachments })
     );
   }
 
   async function handleConversationSelect(nextConversationId: string) {
     if (nextConversationId === conversationId) return;
+    const generation = ++loadGeneration.current;
 
     try {
       const conversation = await queryClient.fetchQuery(
         conversationQueryOptions(nextConversationId)
       );
+      if (generation !== loadGeneration.current) return;
       if (conversation.projectId !== projectId) {
         throw new Error("该对话不属于当前项目");
       }
@@ -562,6 +563,7 @@ export default function ProjectDetailPage() {
       );
       setChatInputValue("");
       setChatAttachments([]);
+      setMobileProjectSidebarOpen(false);
       // Upgrade legacy prompt-derived titles lazily when the conversation is
       // opened; this avoids a bulk background request for every project row.
       void fetch(`/api/conversations/${conversation.id}/title`, { method: "POST" })
@@ -570,6 +572,9 @@ export default function ProjectDetailPage() {
         })
         .catch(() => {});
     } catch (err) {
+      if (generation !== loadGeneration.current) return;
+      if (!conversationId) setConversationLocation();
+      setFileMessage("无法打开该项目对话，可能已被删除。");
       logger.error("加载项目对话失败", {
         error: err instanceof Error ? err.message : "未知错误",
       });
@@ -577,6 +582,9 @@ export default function ProjectDetailPage() {
   }
 
   function handleNewConversation() {
+    loadGeneration.current++;
+    setConversationLocation();
+    setMobileProjectSidebarOpen(false);
     newConversation();
     setChatInputValue("");
     setChatAttachments([]);
@@ -636,12 +644,9 @@ export default function ProjectDetailPage() {
         : projectType === "coding"
           ? "代码项目"
           : "通用模式";
-  const contextHint =
-    selectedFileIds.size > 0
-      ? `当前上下文：${selectedFileIds.size} 个已选文件`
-      : project.files.length > 0
-        ? "项目资料按问题自动匹配"
-        : "等待上传资料后构建项目上下文";
+  const contextHint = scope.total
+    ? `${selectedFileIds.size ? "已选" : "项目"}资料可读取 ${scope.ready.length}/${scope.total} 份`
+    : undefined;
   return (
     <div className="project-workbench relative flex h-full min-h-0 overflow-hidden">
       <button
@@ -660,17 +665,19 @@ export default function ProjectDetailPage() {
 
       {/* 左侧项目侧栏 */}
       <div
+        ref={drawerRef}
+        id="project-drawer"
         aria-label="项目资料侧边栏"
         className={cn(
           "absolute inset-y-0 left-0 z-30 w-[min(22rem,calc(100vw-2rem))] overflow-hidden shadow-[var(--shadow-panel)]",
-          "bg-[var(--color-surface)] md:w-[280px] md:shadow-none",
+          "bg-[var(--color-surface)] md:w-[304px] md:shadow-none",
           "transition-[transform,width,visibility] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
           mobileProjectSidebarOpen
             ? "visible translate-x-0"
             : "invisible -translate-x-full",
           "md:static md:z-auto md:translate-x-0 md:transition-[width] md:duration-300 md:ease-[cubic-bezier(0.16,1,0.3,1)]",
           desktopProjectSidebarOpen
-            ? "md:visible md:w-[280px]"
+            ? "md:visible md:w-[304px]"
             : "md:invisible md:w-0"
         )}
       >
@@ -688,7 +695,7 @@ export default function ProjectDetailPage() {
             onFileToggle={handleFileToggle}
             onSelectAllFiles={handleSelectAllFiles}
             onClearFileSelection={handleClearFileSelection}
-            onFileUploaded={() => void projectQuery.refetch()}
+            onFileUploaded={() => setFileMessage(null)}
             onBatchDelete={() => void runBatchAction("delete")}
             onBatchReparse={() => void runBatchAction("reparse")}
             onBatchReparseFailed={() => void handleBatchReparseFailed()}
@@ -709,6 +716,8 @@ export default function ProjectDetailPage() {
         <header className="shrink-0 bg-[var(--color-panel)] px-3 py-2 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
             <button
+              ref={toggleRef}
+              aria-controls="project-drawer"
               onClick={toggleProjectSidebar}
               className={cn(
                 "inline-flex size-11 shrink-0 items-center justify-center rounded-full md:size-8",
@@ -779,12 +788,16 @@ export default function ProjectDetailPage() {
               </h2>
               {selectedFileIds.size > 0 && (
                 <p className="max-w-md text-sm leading-relaxed text-[var(--color-text-secondary)]">
-                  已选择 {selectedFileIds.size} 个文件，输入问题或选择快捷任务即可开始
+                  已选 {selectedFileIds.size} 份，可读取 {scope.ready.length} 份
                 </p>
               )}
               {project.files.length === 0 ? (
                 <p className="mt-1 max-w-md text-sm leading-relaxed text-[var(--color-text-secondary)]">
-                  从左侧上传 PDF、Office、图片或文本，之后会按问题匹配相关内容。
+                  <button type="button" onClick={() => {
+                    setDesktopProjectSidebarOpen(true);
+                    setMobileProjectSidebarOpen(true);
+                  }} className="min-h-11 rounded-md px-3 text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] focus-visible:bg-[var(--color-accent-soft)] md:hidden">打开项目资料</button>
+                  <span className="hidden md:inline">支持 PDF、Office、图片和文本</span>
                 </p>
               ) : (
                 <div className="mt-4 flex w-full max-w-xl flex-wrap items-center justify-center gap-1">
@@ -810,6 +823,7 @@ export default function ProjectDetailPage() {
           </div>
         ) : (
           <VirtualMessageList
+            conversationId={conversationId}
             messages={messages}
             intelligentUIStream={intelligentUIStream}
             onIntelligentDraft={onIntelligentDraft}
@@ -818,6 +832,7 @@ export default function ProjectDetailPage() {
         )}
 
         <ChatBottomOverlay>
+        <ContextBudgetWarning contextBudget={contextBudget} />
         {/* 错误提示 */}
         {error && (
           <div
@@ -863,7 +878,6 @@ export default function ProjectDetailPage() {
           onSend={handleSend}
           onStop={abort}
           isStreaming={isStreaming}
-          disabled={hasParsingFiles}
           value={chatInputValue}
           onValueChange={setChatInputValue}
           attachments={chatAttachments}
@@ -898,7 +912,12 @@ export default function ProjectDetailPage() {
       <Suspense fallback={null}>
         <IncomingFileContext
           onFile={(fileId) => setSelectedFileIds(new Set([fileId]))}
+          onImports={() => {
+            setDesktopProjectSidebarOpen(true);
+            if (window.matchMedia("(max-width: 767px)").matches) setMobileProjectSidebarOpen(true);
+          }}
           onQuestion={setChatInputValue}
+          onConversation={handleConversationSelect}
         />
       </Suspense>
       {previewFile && (
@@ -910,7 +929,8 @@ export default function ProjectDetailPage() {
           }}
           onClose={() => setPreviewFile(null)}
           onChanged={() => {
-            void projectQuery.refetch();
+            void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(projectId) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.projects.files(projectId) });
             void queryClient.invalidateQueries({ queryKey: ["files"] });
           }}
         />

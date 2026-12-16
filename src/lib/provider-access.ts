@@ -50,7 +50,7 @@ type ProviderAccessRecord = {
 };
 
 export interface ProviderAccessRepository {
-  findAccess(userId: string): Promise<ProviderAccessRecord | null>;
+  findAccess(userId: string, provider: ProviderName): Promise<ProviderAccessRecord | null>;
 }
 
 export interface UserApiKeyRepository {
@@ -88,7 +88,18 @@ export async function resolveProviderApiKey(
     env?: Record<string, string | undefined>;
   }
 ): Promise<string> {
-  // Single-tenant mode: a key in .env wins, so no regadmin sync is needed.
+  // Key precedence never restores a revoked account or disabled group.
+  const access = await options.repository.findAccess(userId, provider);
+  if (!access) throw new ProviderAccessError("access_unavailable", "当前账户不可用");
+  if (access.accessStatus !== "active") {
+    throw new ProviderAccessError("access_revoked", "当前账户访问已被撤销");
+  }
+  if (access.credentialProfile && access.credentialProfile.status !== "active") {
+    throw new ProviderAccessError("profile_disabled", "当前服务配置已停用");
+  }
+
+  // Self-hosting still works without any linked profile.
+
   const envKey = readProviderEnvKey(provider, options.env);
   if (envKey) return envKey;
 
@@ -107,20 +118,10 @@ export async function resolveProviderApiKey(
     }
   }
 
-  const access = await options.repository.findAccess(userId);
-  if (!access?.credentialProfile) {
+  if (!access.credentialProfile) {
     throw new ProviderAccessError(
       "access_unavailable",
       `未配置 ${PROVIDER_ENV_KEY_VARS[provider].join(" / ")}，当前账户也没有可用的访问配置`
-    );
-  }
-  if (access.accessStatus !== "active") {
-    throw new ProviderAccessError("access_revoked", "当前账户访问已被撤销");
-  }
-  if (access.credentialProfile.status !== "active") {
-    throw new ProviderAccessError(
-      "profile_disabled",
-      "当前服务配置已停用"
     );
   }
 

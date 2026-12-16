@@ -59,6 +59,9 @@ const MIME_GROUP_LABELS: Record<FileLibraryMimeGroup, string> = {
 };
 
 const STATUS_LABELS: Record<FileLibraryStatus, string> = {
+  stored: "仅原件",
+  partial: "部分可读",
+  paused: "已暂停",
   parsing: "解析中",
   parsed: "已解析",
   warning: "有警告",
@@ -386,6 +389,8 @@ export function FileLibraryView() {
             </h1>
           </div>
           <FileUploadDialog
+            key={projectId ?? "all"}
+            defaultProjectId={projectId}
             trigger={
               <Button
                 variant="primary"
@@ -598,6 +603,8 @@ export function FileLibraryView() {
                     const context = libraryHref(filters, Math.round(scrollArea.current?.scrollTop ?? 0));
                     router.push(`/files/${target.id}${context.slice("/files".length)}`);
                   }}
+                  retrying={reparseMutation.variables === file.id && reparseMutation.isPending}
+                  retryError={reparseMutation.variables === file.id && reparseMutation.isError ? "重试结果未确认，请刷新后核对" : undefined}
                   onReparse={(target) => reparseMutation.mutate(target.id)}
                   onDelete={setDeleteTarget}
                 />

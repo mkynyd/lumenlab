@@ -1,6 +1,7 @@
 import { ALL_CHAT_MODELS, LEGACY_CHAT_MODELS, activeModelForStoredModel } from "@/lib/chat/model-catalog";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { projectFileSelect, projectFileSummary } from "@/lib/files/project-import";
 import { prisma } from "@/lib/db";
 import { z } from "zod";
 import { deleteStoredObject, type StorageProvider } from "@/lib/storage/object-storage";
@@ -29,22 +30,12 @@ export async function GET(
     where: { id, userId: session.user.id },
     include: {
       files: {
-        orderBy: { createdAt: "desc" },
-        select: {
-          id: true,
-          filename: true,
-          originalName: true,
-          mimeType: true,
-          size: true,
-          status: true,
-          enhancementStatus: true,
-          processingMetadata: true,
-          category: true,
-          categoryConfidence: true,
-          createdAt: true,
-        },
+        where: { userId: session.user.id },
+        orderBy: [{ createdAt: "desc" }, { importIndex: "asc" }],
+        select: projectFileSelect,
       },
       conversations: {
+        where: { userId: session.user.id },
         orderBy: { updatedAt: "desc" },
         select: {
           id: true,
@@ -76,7 +67,7 @@ export async function GET(
     return NextResponse.json({ error: "项目不存在" }, { status: 404 });
   }
 
-  return NextResponse.json({ project });
+  return NextResponse.json({ project: { ...project, files: project.files.map(projectFileSummary) } });
 }
 
 export async function PATCH(
