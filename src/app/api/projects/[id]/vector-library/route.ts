@@ -1,3 +1,4 @@
+import { projectFileOrder } from "@/lib/files/import-status";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -40,7 +41,7 @@ export async function GET(
       processingMetadata: true,
       createdAt: true,
     },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: projectFileOrder("asc"),
   });
 
   const chunks = await prisma.documentChunk.findMany({

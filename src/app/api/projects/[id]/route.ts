@@ -1,3 +1,4 @@
+import { projectFileOrder } from "@/lib/files/import-status";
 import { ALL_CHAT_MODELS, LEGACY_CHAT_MODELS, activeModelForStoredModel } from "@/lib/chat/model-catalog";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
@@ -31,7 +32,7 @@ export async function GET(
     include: {
       files: {
         where: { userId: session.user.id },
-        orderBy: [{ createdAt: "desc" }, { importIndex: "asc" }],
+        orderBy: projectFileOrder(),
         select: projectFileSelect,
       },
       conversations: {

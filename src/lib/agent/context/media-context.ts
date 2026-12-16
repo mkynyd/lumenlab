@@ -8,7 +8,7 @@
  * 消息附件（任务 08）共用同一条输入组装路径。
  */
 import { mentionsFile, namedFileCount } from "@/lib/files/named-file";
-import { READABLE_STATUSES } from "@/lib/files/import-status";
+import { projectFileOrder, READABLE_STATUSES } from "@/lib/files/import-status";
 import type { AgentSource } from "@/lib/agent/sources";
 import { prisma } from "@/lib/db";
 import type { ServerFileAttachment } from "@/lib/chat/router";
@@ -186,7 +186,7 @@ export async function resolveProjectMediaContext(input: {
       storageProvider: true,
       storagePath: true,
     },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: projectFileOrder("asc"),
   });
   if (projectImages.length === 0) {
     return { attachments: [], sources: [], coverageNote: null };

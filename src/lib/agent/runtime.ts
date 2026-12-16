@@ -546,7 +546,7 @@ export async function runAgentRuntime(input: AgentRunInput): Promise<AgentRun> {
         },
       });
       const simpleLookup = !intent &&
-        (retrieval.debug.path === "complete_location_lookup" || retrieval.debug.strategy === "table_comparison") &&
+        (["complete_location_lookup", "exact_phrase_location"].includes(retrieval.debug.path) || retrieval.debug.strategy === "table_comparison") &&
         !/生成|整理|导入|下载|导出|保存|绘[制图]|作图|画[一幅图]|[柱折饼]状?图|图表|解释|分析|推导|练习|出题|对比|联网|搜索网页|更新|创建|删除|重命名|总结|报告|实验|word|docx|excel|ppt|xlsx|latex|pdf\s*文件/i.test(message);
       directLookup = plainRequest && (simpleLookup || (inlineStudy && retrieval.debug.path === "complete_study_text"));
       reviewSources = retrieval.reviewSources ?? [];

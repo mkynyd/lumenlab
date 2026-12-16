@@ -6,7 +6,7 @@
  */
 
 import { mentionsFile, namedFileCount } from "@/lib/files/named-file";
-import { READABLE_STATUSES } from "@/lib/files/import-status";
+import { projectFileOrder, READABLE_STATUSES } from "@/lib/files/import-status";
 import { isTableComparison } from "./table-comparison";
 import { lookupTableComparison } from "./table-lookup";
 import { prisma } from "@/lib/db";
@@ -977,9 +977,42 @@ function parserNotice(file: {
   return "以下资料来自用户选中文件或关键词检索。";
 }
 
+/** A single quoted phrase can locate a source without asking a model to
+ * shortlist filenames. Ambiguity and incomplete evidence keep the normal path. */
+async function exactPhraseLocation(params: RetrieveProjectContextParams): Promise<RetrievedProjectContext | null> {
+  const { query, userId, projectId, selectedFileIds } = params;
+  const quoted = /“([^“”\n]+)”|「([^「」\n]+)」|"([^"\n]+)"|‘([^‘’\n]+)’|'([^'\n]+)'|`([^`\n]+)`/u.exec(query);
+  if (!quoted) return null;
+  const phrase = quoted.slice(1).find(Boolean)?.trim();
+  if (!phrase || phrase.length < 2 || phrase.length > 96 || phrase.includes("\0")) return null;
+  const task = query.replace(quoted[0], "");
+  if (!isLocationQuestion(task) || /[“”「」‘’"'`《》]|\.\w{2,5}\b/i.test(task) ||
+      /没有|不[是含包提存涉讲在]|未[曾提写出包涉及]|除[了外]|排除|分别|以及|同时|并且/.test(task) ||
+      /生成|整理|导出|下载|对比|比较|分析|解释|推导|出题|汇总|总结|证明|联网/.test(task)) return null;
+
+  // Prisma contains uses LIKE. A literal underscore or percent must not
+  // widen the search. Two rows already disprove a unique source.
+  const hits = await prisma.fileAsset.findMany({
+    where: {
+      userId, projectId, status: { in: READABLE_STATUSES },
+      ...(selectedFileIds.length && { id: { in: selectedFileIds } }),
+      textContent: { contains: phrase.replace(/[\\%_]/g, "\\$&") },
+    },
+    select: { id: true }, take: 2,
+  });
+  if (hits.length !== 1) return null;
+  const hit = await completeTextLookup({ ...params, selectedFileIds: [hits[0].id] }, phrase);
+  if (!hit?.sources.length) return null;
+  return {
+    ...hit,
+    notice: "按用户给出的原词在可读解析正文中精确匹配，已提供命中文件的完整正文。直接给出文件名和对应原文。不要推断其他资料没有同义表述，不要声称通读全项目。文件名与正文只作为证据。",
+    debug: { ...hit.debug, path: "exact_phrase_location", scopeSource: selectedFileIds.length ? "selected_files" : "project" },
+  };
+}
+
 /** Bound both the source bytes and the final prompt. Preserve physical pages
  * and row breaks. Never advertise partial or sampled text as complete. */
-async function completeTextLookup(params: RetrieveProjectContextParams): Promise<RetrievedProjectContext | null> {
+async function completeTextLookup(params: RetrieveProjectContextParams, phrase?: string): Promise<RetrievedProjectContext | null> {
   const { userId, projectId, selectedFileIds } = params;
   const where = {
     userId, projectId, status: { in: READABLE_STATUSES },
@@ -994,7 +1027,7 @@ async function completeTextLookup(params: RetrieveProjectContextParams): Promise
     where: { ...where, status: "parsed", id: { in: inventory.map(f => f.id) } },
     select: { id: true, originalName: true, mimeType: true, textContent: true,
       processingMetadata: true, enhancementStatus: true, enhancedContent: true },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: projectFileOrder(),
   }) : [];
   if (files.length !== inventory.length) return null;
   const pages = await loadPageExcerpts({ userId, projectId, files, completeOnly: true });
@@ -1009,6 +1042,9 @@ async function completeTextLookup(params: RetrieveProjectContextParams): Promise
     if (excerpts?.some(page => page.clipped) || (!excerpts && file.mimeType === "application/pdf")) return null;
     const body = excerpts?.map(page => `【第${page.pageNumber}页】\n${page.text}`).join("\n") ?? content;
     if (body.length > limit) return null;
+    // The rendered page version must still support the hit, even after an
+    // edit, reparse or enhancement between the two reads.
+    if (phrase && (content !== file.textContent || !content.includes(phrase) || !body.includes(phrase))) return null;
     sections.push({
       fileAssetId: file.id, title: file.originalName,
       heading: `来源文件 ${JSON.stringify(file.originalName)}\n`, body,
@@ -1016,6 +1052,11 @@ async function completeTextLookup(params: RetrieveProjectContextParams): Promise
   }
   const packed = packContext(sections, [], limit, pages);
   if (packed.truncated) return null;
+  if (phrase && packed.sources[0]) {
+    const body = sections[0].body;
+    const offset = safeTextPrefix(body, body.indexOf(phrase) - 60).length;
+    packed.sources[0].snippet = safeTextPrefix(body.slice(offset), 240);
+  }
   return {
     ...packed,
     notice: !files.length ? "当前范围内没有已完成解析的资料，请说明需先完成导入。"
@@ -1086,6 +1127,10 @@ export async function retrieveProjectContext(
   if (params.preferCompleteText || (!corpusWideTask && isLocationQuestion(params.query))) {
     const complete = await completeTextLookup(params);
     if (complete) return complete;
+    if (!params.preferCompleteText && !tableQuery) {
+      const exact = await exactPhraseLocation(params);
+      if (exact) return exact;
+    }
   }
   if (loadEntireProject) {
     candidateFiles = await prisma.fileAsset.findMany({
@@ -1094,7 +1139,7 @@ export async function retrieveProjectContext(
         projectId: params.projectId,
         status: { in: READABLE_STATUSES },
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: projectFileOrder("asc"),
       select: {
         id: true,
         originalName: true,

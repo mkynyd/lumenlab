@@ -1,4 +1,4 @@
-import { isReadable } from "@/lib/files/import-status";
+import { projectFileOrder, isReadable } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import { assertProjectOwned } from "../shared/sanitize";
 
@@ -19,7 +19,7 @@ export async function listProjectFiles(
       category: true,
       createdAt: true,
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: projectFileOrder(),
   });
   return {
     files: files.map((f) => ({

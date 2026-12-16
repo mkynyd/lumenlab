@@ -1,3 +1,4 @@
+import { projectFileOrder } from "@/lib/files/import-status";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -54,7 +55,7 @@ export async function GET(
   }
   const files = await prisma.fileAsset.findMany({
     where: { projectId, userId: session.user.id },
-    orderBy: [{ createdAt: "desc" }, { importIndex: "asc" }],
+    orderBy: projectFileOrder(),
     select: projectFileSelect,
   });
 

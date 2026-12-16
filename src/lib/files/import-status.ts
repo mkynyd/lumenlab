@@ -1,4 +1,11 @@
 import type { ProjectFile } from "@/lib/api/types";
+import type { Prisma } from "@/generated/prisma/client";
+
+// createMany gives every file in a batch the same timestamp. Keep the
+// original selection together, even when two batches share that timestamp.
+export function projectFileOrder(createdAt: "asc" | "desc" = "desc"): Prisma.FileAssetOrderByWithRelationInput[] {
+  return [{ createdAt }, { importBatchId: "asc" }, { importIndex: "asc" }, { id: "asc" }];
+}
 
 export const READABLE_STATUSES = ["parsed", "partial", "parsed_partial"];
 

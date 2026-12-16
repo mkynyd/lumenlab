@@ -1,4 +1,4 @@
-import { READABLE_STATUSES } from "@/lib/files/import-status";
+import { projectFileOrder, READABLE_STATUSES } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import { createTextMessage } from "@/lib/deepseek";
 import { modelForTask } from "@/lib/models/task-routing";
@@ -157,7 +157,7 @@ async function getIndexableFiles(
     projectId: input.projectId, userId: input.userId, status: { in: READABLE_STATUSES },
   };
   const files = await prisma.fileAsset.findMany({
-    where, orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+    where, orderBy: projectFileOrder(),
     select: {
       id: true, originalName: true, category: true, categoryConfidence: true, status: true,
       enhancementStatus: true, processingMetadata: true,

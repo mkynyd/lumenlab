@@ -3,7 +3,7 @@
  * KnowledgeIndex used by the six knowledge operations. Ownership is enforced
  * here so tools can never read another user's parse runs by guessing ids.
  */
-import { READABLE_STATUSES } from "@/lib/files/import-status";
+import { projectFileOrder, READABLE_STATUSES } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import type { KnowledgeIndex, KnowledgeObject, KnowledgePage } from "./document-access";
 
@@ -97,7 +97,7 @@ export async function loadProjectKnowledge(
       ...(selectedFileIds?.length ? { id: { in: [...selectedFileIds] } } : {}),
     },
     select: { id: true, originalName: true },
-    orderBy: { createdAt: "asc" },
+    orderBy: projectFileOrder("asc"),
   });
   const loaded: ProjectKnowledgeFile[] = [];
   for (const file of files) {

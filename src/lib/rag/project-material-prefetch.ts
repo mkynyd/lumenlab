@@ -1,3 +1,4 @@
+import { projectFileOrder } from "@/lib/files/import-status";
 import { prisma } from "@/lib/db";
 import { getEffectiveFileContent } from "@/lib/files/content-fingerprint";
 import { safeTextPrefix } from "@/lib/text-boundary";
@@ -94,7 +95,7 @@ export async function prefetchProjectMaterialForQuickTask(
       projectId: input.projectId,
       ...(selectedOnly ? { id: { in: selectedFileIds } } : {}),
     },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: projectFileOrder("asc"),
     select: {
       id: true,
       originalName: true,
